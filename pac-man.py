@@ -1,0 +1,223 @@
+import pygame
+import sys
+import os
+from configuration import Configuration
+from menu import create_menu, pause_game
+from game import update_game, create_maze, generate_pacgums, move, get_score
+from assets import GAME_IMAGES
+from time import time
+from ghost import Ghost, GhostType
+from name_parser import input_name
+
+
+def run_game(keys: dict[str, int], state: str) -> None:
+    """Run the main game loop.
+
+    Cycles through the states — main menu, game, pause, collision,
+    next level, and name input — calling the matching function each
+    frame and updating state, position and timers from what it
+    returns. When the run ends with a name to input, shows the name
+    input screen and recursively starts a fresh game.
+
+    Args:
+        keys: Game settings (lives, points, seed, level_max_time).
+            `keys['lives']` is updated in place as lives are lost or
+            reset.
+        state: Initial state. Immediately overwritten with "main",
+            so the value passed in has no effect.
+    """
+
+    pygame.init()
+    window = pygame.display.set_mode((1920, 1080), pygame.RESIZABLE)
+    pygame.display.set_caption("Pacman")
+
+    running = True
+    state = "main"
+    idx = 0
+    speed = 2
+    maze, maze_obj = create_maze(42)
+    start_time = 0.0
+    total_paused_time = 0
+    points: dict[str, int] = dict()
+    pause_start = 0.0
+    converted = False
+    lives = keys["lives"]
+    game_end = False
+    level = 1
+    Ghost.maze_object = maze_obj
+    Ghost.ghost_speed = 8
+    ghosts = []
+    cheat = False
+    win_loss = 'Lost'
+
+    while running:
+        score = get_score()
+        if state == "pause":
+            state, running, idx, paused_time = pause_game(window,
+                                                          running, idx, points,
+                                                          pause_start)
+            total_paused_time += paused_time
+        elif state in ['collision', 'next level']:
+
+            death_time = pygame.time.get_ticks()
+            if state == 'collision':
+                start_time += 2
+
+            x, y = (points["width"] // 2) - 48, (points["height"] // 2) - 48
+            y = y - y % 48
+
+            if not keys["lives"]:
+
+                state = "input"
+                keys["lives"] = lives
+                converted = False
+                game_end = True
+
+            while converted:
+
+                if pygame.time.get_ticks() - death_time > 2000:
+
+                    if state == 'collision':
+                        state = 'game'
+                    else:
+                        state == 'next level'
+                    converted = False
+
+        if state == "next level":
+
+            if level < 10:
+                maze, maze_obj = create_maze(0)
+                level += 1
+                score = get_score()
+                state = "game"
+                x, y = (points["width"] // 2 - 48,
+                        points["height"] // 2 - 48)
+                y = y - y % 48
+                pacgums = generate_pacgums(maze, points)
+                total_paused_time = 0
+                start_time = time()
+                converted = False
+                Ghost.maze_object = maze_obj
+            else:
+                state = "input"
+                win_loss = "Won"
+        if state == "input":
+
+            game_end_time = pygame.time.get_ticks()
+            game_end = True
+
+            while game_end:
+
+                if pygame.time.get_ticks() - game_end_time > 2000:
+                    game_end = False
+
+            running = False
+
+        elif state != "game" and state != "pause":
+            game_over_time = pygame.time.get_ticks()
+
+            while game_end:
+
+                if pygame.time.get_ticks() - game_over_time > 2000:
+                    game_end = False
+
+            running, state, idx, start_time, points, \
+                cheat = create_menu(window, state, idx, points)
+
+            # Put them here so points is initialized
+            Ghost.maze_points = points
+            ghosts = [Ghost(GhostType.INKY, False,),
+                      Ghost(GhostType.CLYDE, False),
+                      Ghost(GhostType.BLINKY, False),
+                      Ghost(GhostType.PINKY, False)]
+
+            x, y = (points["width"] // 2) - 48, (points["height"] // 2) - 48
+            y = y - y % 48
+            pacgums = generate_pacgums(maze, points)
+            total_paused_time = 0
+            score = 0
+            keys['lives'] = lives
+            level = 1
+            converted = False
+        if state == "game":
+            window.blit(GAME_IMAGES['bg'], (0, 0))
+            x, y, running, state, pause_start, direction, \
+                converted = update_game(window, maze, x, y, pacgums,
+                                        keys, start_time, points,
+                                        total_paused_time, converted,
+                                        score, level, ghosts, cheat)
+
+            if direction != -1:
+                x, y = move(x, y, speed)
+
+    if state == 'input':
+
+        keys["lives"] = lives
+        input_name(window, points, win_loss)
+        state = "main"
+        run_game(keys, state)
+
+    pygame.quit()
+
+
+def main() -> None:
+    """Entry point: find the config file and start the game.
+
+    When running as a frozen executable, looks for JSON files next to
+    the executable: expects exactly one besides highscores.json and
+    uses it as the config. highscores.json must also be present.
+    Prints an error and returns if either check fails.
+
+    When running as a script, expects the config file's path as the
+    only command-line argument (usage:
+    `python3 pac-man.py [config.json]`). Prints a usage message and
+    returns if it's missing.
+    """
+
+    config_path = ''
+
+    if getattr(sys, "frozen", False):
+
+        import glob
+
+        path = os.path.dirname(sys.executable)
+        print(path)
+        json_files = glob.glob(f'{path}/*.json')
+
+        if f'{path}/highscores.json' in json_files:
+            json_files.remove(f'{path}/highscores.json')
+
+        else:
+            print('highscores.json file doesn\'t exist.\n'
+                  'Make sure to have one.')
+            return
+
+        if len(json_files) == 1:
+            config_path = json_files[0]
+
+        elif not len(json_files):
+            print('Config file doesn\'t exist.\n'
+                  'Make sure to have one.')
+            return
+
+        else:
+            print('More than two json files detected.\nMake sure'
+                  ' to only have \'highscores.json\' and your config file.')
+            return
+
+    else:
+
+        if len(sys.argv) != 2:
+            print("Usage: $> python3 pac-man.py [config.json]")
+            return
+        config_path = sys.argv[1]
+
+    Configuration.load_config(config_path)
+    run_game(Configuration.specs, "main")
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except KeyboardInterrupt:
+        print('\nProgram terminated.')
