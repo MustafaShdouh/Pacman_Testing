@@ -444,6 +444,94 @@ def move(x: int, y: int, direction: int, speed: int) -> tuple[int, int]:
     return x, y
 
 
+# Cell-to-cell movement ---------------------------------------------------
+#
+# Pac-Man moves from the centre of one cell (the origin) to the centre of
+# the next (the target), taking `step_time` seconds per cell. The time
+# spent on the current step is kept in a timer, so his speed depends only
+# on time passed, not on how many frames were drawn. When the timer
+# reaches `step_time` he has arrived: the next direction is chosen right
+# away and the leftover time carries into the next step, so he never
+# pauses on a corner. A direction key is remembered until it can be used,
+# and pressing the opposite direction turns him around on the spot.
+
+def advance_step(timer: float, elapsed: float,
+                 step_time: float) -> tuple[float, bool]:
+    """Advance the timer of the current cell-to-cell step.
+
+    Args:
+        timer: Seconds already spent on the current step.
+        elapsed: Seconds since the last frame.
+        step_time: Seconds it takes to cross one cell.
+
+    Returns:
+        A tuple of (new timer, arrived). When the step is finished,
+        `arrived` is True and the timer holds the time left over for
+        the next step.
+    """
+
+    timer += elapsed
+    if timer >= step_time:
+        return timer - step_time, True
+    return timer, False
+
+
+def reverse_step(origin: tuple[int, int], target: tuple[int, int],
+                 timer: float,
+                 step_time: float) -> tuple[tuple[int, int],
+                                            tuple[int, int], float]:
+    """Turn Pac-Man around in the middle of a step.
+
+    He heads back to the cell he came from, starting from where he is
+    now: the part of the step already done becomes the part still to go.
+
+    Args:
+        origin: Pixel position of the cell he is leaving.
+        target: Pixel position of the cell he is heading to.
+        timer: Seconds already spent on the step.
+        step_time: Seconds it takes to cross one cell.
+
+    Returns:
+        A tuple of (new origin, new target, new timer).
+    """
+
+    remaining = step_time - timer
+    if remaining < 0:
+        remaining = 0.0
+    return target, origin, remaining
+
+
+def step_position(origin: tuple[int, int], target: tuple[int, int],
+                  timer: float, step_time: float,
+                  cell_size: int = CELL_SIZE) -> tuple[int, int]:
+    """Return where to draw Pac-Man part way through a step.
+
+    Args:
+        origin: Pixel position of the cell he is leaving.
+        target: Pixel position of the cell he is heading to.
+        timer: Seconds already spent on the step.
+        step_time: Seconds it takes to cross one cell.
+        cell_size: Size of one cell, in pixels. If the two cells are
+            further apart than this (a teleport), he is drawn on the
+            target.
+
+    Returns:
+        The pixel position, as (x, y), rounded to whole pixels.
+    """
+
+    dx = target[0] - origin[0]
+    dy = target[1] - origin[1]
+    if step_time <= 0 or abs(dx) > cell_size or abs(dy) > cell_size:
+        return target
+    progress = timer / step_time
+    if progress < 0:
+        progress = 0.0
+    if progress > 1:
+        progress = 1.0
+    return (round(origin[0] + dx * progress),
+            round(origin[1] + dy * progress))
+
+
 # R15, R16 ----------------------------------------------------------------
 
 def advance_level(level: int, score: int,

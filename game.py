@@ -16,24 +16,33 @@ from typing import Any
 from time import time
 from ghost import Ghost
 from random import randint
-from rules import (ATE_SUPER, EAT_GHOST, GHOST_RESPAWN_DELAY_MS, LOSE_LIFE,
-                   auto_move, consume_pacgum, get_next_cell, get_open_sides,
-                   get_remaining_time, ghost_collision_outcome,
-                   is_game_over, is_inside_maze, is_level_complete,
-                   is_reverse, is_super_active, is_time_up, is_victory,
-                   turn)
+from rules import (ATE_SUPER, CELL_SIZE, EAT_GHOST, GHOST_RESPAWN_DELAY_MS,
+                   LOSE_LIFE, advance_step, auto_move, consume_pacgum,
+                   get_next_cell, get_open_sides, get_remaining_time,
+                   ghost_collision_outcome, is_game_over, is_inside_maze,
+                   is_level_complete, is_reverse, is_super_active,
+                   is_time_up, is_victory, move, reverse_step,
+                   step_position, turn)
 
 
-# Frame rate of the main loop. Every movement below is in pixels per
-# frame, so the game runs at the same speed on every machine that can
-# keep up with this frame rate.
+# Frame rate of the main loop.
 FPS = 60
 
-# Pixels Pac-Man and the ghosts move per frame. Both must divide the cell
-# size (48) so that they land exactly on each cell. At 60 FPS, Pac-Man
-# crosses a cell in 16 frames (about 0.27 s) and a ghost in 48 frames
-# (0.8 s), which is close to the ghost speed of the old timer based loop.
-PACMAN_SPEED = 3
+# Pac-Man's speed, in cells per second. His movement is driven by the
+# time passed since the last frame, so a dropped frame doesn't slow him
+# down. 3.75 cells per second is the same speed as before (3 pixels per
+# frame at 60 FPS): he crosses a cell in about 0.27 s.
+PACMAN_CELLS_PER_SECOND = 3.75
+PACMAN_STEP_TIME = 1 / PACMAN_CELLS_PER_SECOND
+
+# The longest frame time used for movement, in seconds. After a pause or
+# a hold screen the first frame can be very long, and this keeps
+# Pac-Man from jumping ahead.
+MAX_FRAME_TIME = 0.05
+
+# Pixels a ghost moves per frame. It must divide the cell size (48) so
+# that ghosts land exactly on each cell. At 60 FPS a ghost crosses a cell
+# in 48 frames (0.8 s).
 GHOST_SPEED = 1
 
 # Milliseconds between path updates for each ghost while it chases.
@@ -68,10 +77,15 @@ class GameState:
         super_start_time: Tick time the last super pacgum was eaten, or
             0.0 if none was eaten yet.
         invincible: Whether cheat mode invincibility is on.
-        queued_direction: The last direction key pressed that hasn't
-            been used yet (0 to 3), or -1 if none. It is applied at the
-            first cell where that turn is allowed, so a key pressed a
-            little before an intersection still turns there.
+        queued_direction: The last direction key pressed (0 to 3), or -1
+            if none yet. It is kept until it can be used: at every cell
+            Pac-Man tries it first, so a key pressed before an
+            intersection turns there, however early it was pressed.
+        origin: Pixel position of the cell Pac-Man is leaving.
+        target: Pixel position of the cell he is heading to. It equals
+            `origin` when he is standing still on a cell.
+        move_timer: Seconds spent so far on the step from `origin` to
+            `target`.
     """
 
     score: int = 0
@@ -81,6 +95,30 @@ class GameState:
     super_start_time: float = 0.0
     invincible: bool = False
     queued_direction: int = -1
+    origin: tuple[int, int] = (0, 0)
+    target: tuple[int, int] = (0, 0)
+    move_timer: float = 0.0
+
+    def place_pacman(self, position: tuple[int, int]) -> None:
+        """Put Pac-Man on a cell, standing still.
+
+        His direction and queued direction are kept, so he sets off
+        again in that direction on the next frame.
+
+        Args:
+            position: Pixel position of the cell.
+        """
+
+        self.origin = position
+        self.target = position
+        self.move_timer = 0.0
+
+    @property
+    def position(self) -> tuple[int, int]:
+        """Pac-Man's pixel position this frame, part way along his step."""
+
+        return step_position(self.origin, self.target, self.move_timer,
+                             PACMAN_STEP_TIME)
 
 
 @lru_cache(maxsize=None)
@@ -123,16 +161,14 @@ def get_coordinates(idx: tuple[int, int],
     return (x, y)
 
 
-def draw_cheat_gates(window: pygame.Surface,
-                     points: dict[str, int]) -> dict[tuple[int, int],
-                                                     tuple[int, int]]:
-    """Draw the teleport gates used in cheat mode.
+def get_cheat_gates(
+        points: dict[str, int]) -> dict[tuple[int, int], tuple[int, int]]:
+    """Return where each teleport gate used in cheat mode leads.
 
     Gates are placed in the middle of each edge of the maze. Entering
     one takes Pac-Man to the opposite gate.
 
     Args:
-        window: The pygame surface to draw on.
         points: Window dimensions, with "width" and "height" keys.
 
     Returns:
@@ -140,17 +176,25 @@ def draw_cheat_gates(window: pygame.Surface,
         position of the gate on the opposite side.
     """
 
-    gate_points = {(0, 6): get_coordinates((27, 6), points),
-                   (27, 6): get_coordinates((0, 6), points),
-                   (13, 0): get_coordinates((13, 13), points),
-                   (13, 13): get_coordinates((13, 0), points)
-                   }
+    return {(0, 6): get_coordinates((27, 6), points),
+            (27, 6): get_coordinates((0, 6), points),
+            (13, 0): get_coordinates((13, 13), points),
+            (13, 13): get_coordinates((13, 0), points)
+            }
+
+
+def draw_cheat_gates(window: pygame.Surface, points: dict[str, int]) -> None:
+    """Draw the teleport gates used in cheat mode.
+
+    Args:
+        window: The pygame surface to draw on.
+        points: Window dimensions, with "width" and "height" keys.
+    """
+
     window.blit(GAME_IMAGES["gate"], (get_coordinates((0, 6), points)))
     window.blit(GAME_IMAGES["gate"], (get_coordinates((27, 6), points)))
     window.blit(GAME_IMAGES["gate"], (get_coordinates((13, 13), points)))
     window.blit(GAME_IMAGES["gate"], (get_coordinates((13, 0), points)))
-
-    return gate_points
 
 
 def count_time(first_time: float, second_time: float) -> int:
@@ -347,13 +391,104 @@ def draw_pacman(window: pygame.Surface, idx: int, x: int, y: int) -> None:
     window.blit(GAME_IMAGES[pacman[idx]], (x, y))
 
 
+def press_direction(game: GameState, requested: int) -> None:
+    """Handle a direction key press.
+
+    The direction is remembered until Pac-Man reaches a cell where he
+    can take it. If it is the opposite of where he is going and he is
+    between two cells, he turns around at once instead.
+
+    Args:
+        game: State kept across frames. Its direction, queued direction
+            and current step are updated in place.
+        requested: The direction of the key (0 to 3).
+    """
+
+    game.queued_direction = requested
+    if game.origin != game.target and is_reverse(game.direction, requested):
+        game.origin, game.target, game.move_timer = reverse_step(
+            game.origin, game.target, game.move_timer, PACMAN_STEP_TIME)
+        game.direction = requested
+
+
+def leave_cell(game: GameState, available: list[list[int]], width: int,
+               maze_top: int) -> None:
+    """Pick Pac-Man's next step from the cell he is standing on.
+
+    The queued direction is tried first, then the direction he was
+    already going. If neither is open, he stops on the cell.
+
+    Args:
+        game: State kept across frames. Its direction, cell index and
+            current step are updated in place. `game.target` must be
+            the cell he is on.
+        available: Open sides of every cell, from `get_available_cells`.
+        width: Horizontal pixel offset of the maze's top-left corner.
+        maze_top: Vertical pixel offset of the maze's top-left corner.
+    """
+
+    column, row = Ghost.get_indices(game.target, width, maze_top)
+    game.idx = row * 28 + column
+    open_sides = available[game.idx]
+    target_cell = get_next_cell(column, row, game.queued_direction)
+    game.direction = turn(auto_move(game.direction, open_sides),
+                          game.queued_direction, open_sides,
+                          is_inside_maze(*target_cell))
+
+    game.origin = game.target
+    if game.direction == -1:
+        game.move_timer = 0.0
+        return
+    game.target = move(*game.target, game.direction, CELL_SIZE)
+
+
+def move_pacman(game: GameState, available: list[list[int]], width: int,
+                maze_top: int, elapsed: float,
+                gates: dict[tuple[int, int], tuple[int, int]]) -> (
+        tuple[int, int] | None):
+    """Move Pac-Man for one frame.
+
+    Args:
+        game: State kept across frames. Its direction, cell index and
+            current step are updated in place.
+        available: Open sides of every cell, from `get_available_cells`.
+        width: Horizontal pixel offset of the maze's top-left corner.
+        maze_top: Vertical pixel offset of the maze's top-left corner.
+        elapsed: Seconds since the last frame.
+        gates: Teleport gates, from `get_cheat_gates`, or an empty dict
+            when cheat mode is off.
+
+    Returns:
+        The pixel position of the cell Pac-Man stood on or arrived at
+        this frame, before any teleport, or None if he was between
+        cells the whole frame.
+    """
+
+    reached = None
+    if game.origin == game.target:
+        reached = game.target
+        leave_cell(game, available, width, maze_top)
+        if game.origin == game.target:
+            return reached
+
+    game.move_timer, arrived = advance_step(game.move_timer, elapsed,
+                                            PACMAN_STEP_TIME)
+    if arrived:
+        reached = game.target
+        gate = Ghost.get_indices(reached, width, maze_top)
+        if gate in gates:
+            game.target = gates[gate]
+        leave_cell(game, available, width, maze_top)
+    return reached
+
+
 def update_game(window: pygame.Surface, maze: list[list[int]],
-                x: int, y: int, pacgums: dict[Any, Any],
+                elapsed: float, pacgums: dict[Any, Any],
                 config: dict[str, int], start_time: float,
                 points: dict[str, int], paused_time: int,
                 converted: bool, game: GameState,
                 level: int, ghosts: list[Ghost], cheat: bool) -> (
-        tuple[int, int, bool, str, float, bool]):
+        tuple[bool, str, float, bool]):
     """Run and draw one frame of a level.
 
     Handles pacgum eating, the super pacgum timer, the HUD (score,
@@ -366,8 +501,7 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
     Args:
         window: The pygame surface to draw on.
         maze: Maze cells, as returned by `create_maze`.
-        x: Pac-Man's x position in pixels.
-        y: Pac-Man's y position in pixels.
+        elapsed: Seconds since the last frame, used to move Pac-Man.
         pacgums: Pacgum data, as returned by `generate_pacgums`.
         config: Game settings. `lives` is updated in place.
         start_time: Time the level started, in seconds.
@@ -375,14 +509,14 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
         paused_time: Seconds spent paused, added to the time left.
         converted: Whether the ghosts were already reset for this level.
         game: State kept across frames. Its score, direction, sprite,
-            cell index, super timer and invincibility are updated in
-            place.
+            cell index, position, super timer and invincibility are
+            updated in place.
         level: Current level number.
         ghosts: The four ghosts.
         cheat: Whether cheat mode is on.
 
     Returns:
-        A tuple of (x, y, running, state, pause_start_time, converted).
+        A tuple of (running, state, pause_start_time, converted).
         `running` is always True. `state` is "game", "pause",
         "next level", "time out" or "collision". `pause_start_time` is
         when the pause began, or 0.0 if not paused.
@@ -393,12 +527,50 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
 
     height = ((points["height"] - (14 * 48)) // 2)
     width = ((points["width"] - (28 * 48)) // 2)
+    available = get_available_cells(maze)
+    maze_top = height - height % 48
+    pause_start_time = 0.0
 
-    if x % 48 == 0 and y % 48 == 0:
-        game.score, eaten = consume_pacgum(pacgums, (x, y), game.score,
+    # Read the events every frame, before moving, so a key press is
+    # never missed and takes effect on this very frame.
+    for event in pygame.event.get():
+
+        if event.type == pygame.KEYDOWN:
+
+            if event.key in DIRECTION_KEYS:
+                press_direction(game, DIRECTION_KEYS[event.key])
+
+            if event.key in (pygame.K_p, pygame.K_ESCAPE):
+                state = "pause"
+                pause_start_time = time()
+
+            if cheat:
+
+                if event.key == pygame.K_k:
+                    game.invincible = not game.invincible
+                elif event.key == pygame.K_n:
+                    state = "next level"
+                elif event.key == pygame.K_h:
+                    config['lives'] += 1
+
+        if event.type == pygame.QUIT:
+            state = "pause"
+            pause_start_time = time()
+
+    gates = get_cheat_gates(points) if cheat else {}
+    reached = move_pacman(game, available, width, maze_top, elapsed, gates)
+
+    if reached is not None:
+        game.score, eaten = consume_pacgum(pacgums, reached, game.score,
                                            config)
         if eaten == ATE_SUPER:
             game.super_start_time = pygame.time.get_ticks()
+        if is_level_complete(pacgums['total_pacgums']):
+            state = "next level"
+
+    if game.direction != -1:
+        game.pacman_idx = PACMAN_SPRITES[game.direction]
+    x, y = game.position
 
     is_super = is_super_active(pygame.time.get_ticks(),
                                game.super_start_time)
@@ -421,8 +593,6 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
 
     level_text = font.render(f'Level:{level}', True, (255, 140, 66))
     window.blit(level_text, (width + 900, height - 52))
-
-    pause_start_time = 0.0
 
     remaining = get_remaining_time(config['level_max_time'],
                                    count_time(start_time, time()),
@@ -464,7 +634,7 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
     display_maze(window, maze, pacgums, pacgums['super'], points)
     draw_pacman(window, game.pacman_idx, x, y)
     if cheat:
-        gate_points = draw_cheat_gates(window, points)
+        draw_cheat_gates(window, points)
 
     for i in range(len(ghosts)):
 
@@ -475,77 +645,6 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
                 ghost_img = f"{ghosts[i].name}_{ghosts[i].direction}"
             window.blit(GAME_IMAGES[f'{ghost_img}'],
                         ghosts[i].position)
-
-    available = get_available_cells(maze)
-    maze_top = height - height % 48
-
-    # Read the events every frame, so no key press is ever missed.
-    for event in pygame.event.get():
-
-        if event.type == pygame.KEYDOWN:
-
-            if event.key in DIRECTION_KEYS:
-                game.queued_direction = DIRECTION_KEYS[event.key]
-
-            if event.key in (pygame.K_p, pygame.K_ESCAPE):
-                state = "pause"
-                pause_start_time = time()
-
-            if cheat:
-
-                if event.key == pygame.K_k:
-                    game.invincible = not game.invincible
-                elif event.key == pygame.K_n:
-                    state = "next level"
-                elif event.key == pygame.K_h:
-                    config['lives'] += 1
-
-        if event.type == pygame.QUIT:
-            state = "pause"
-            pause_start_time = time()
-
-    if x % 48 == 0 and y % 48 == 0:
-
-        column, row = Ghost.get_indices((x, y), width, maze_top)
-        game.idx = row * 28 + column
-        game.direction = auto_move(game.direction, available[game.idx])
-
-        if cheat:
-            gate = Ghost.get_indices((x, y), width, maze_top)
-            if gate in gate_points.keys():
-                x, y = gate_points[gate]
-
-        if is_level_complete(pacgums['total_pacgums']):
-            state = "next level"
-
-        # A queued key press wins. Without one, the keys held down are
-        # tried in this order, so the last allowed one wins.
-        if game.queued_direction != -1:
-            requests = [game.queued_direction]
-        else:
-            keys = pygame.key.get_pressed()
-            requests = [direction for direction in (0, 3, 2, 1)
-                        if any(keys[key] for key, wanted
-                               in DIRECTION_KEYS.items()
-                               if wanted == direction)]
-
-        column, row = Ghost.get_indices((x, y), width, maze_top)
-        for requested in requests:
-            target = get_next_cell(column, row, requested)
-            game.direction = turn(game.direction, requested,
-                                  available[game.idx],
-                                  is_inside_maze(*target))
-
-        if game.direction == game.queued_direction:
-            game.queued_direction = -1
-
-    elif is_reverse(game.direction, game.queued_direction):
-        # Turning back is allowed between cells too.
-        game.direction = game.queued_direction
-        game.queued_direction = -1
-
-    if game.direction != -1:
-        game.pacman_idx = PACMAN_SPRITES[game.direction]
 
     # Ghosts move a fixed number of pixels every frame, so their speed
     # depends only on the frame rate, not on how fast the machine is.
@@ -591,4 +690,4 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
                                  points['height'] // 2 - 100))
 
     pygame.display.update()
-    return x, y, running, state, pause_start_time, converted
+    return running, state, pause_start_time, converted
