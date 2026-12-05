@@ -1,6 +1,6 @@
 # PACMAN — Top 20 Software Requirements for SE430 Testing
 
-**Source:** 42 School *Pacman* project specification, version 1.5 (`en.subject.pdf`)
+**Source:** the game's original *Pac-Man* project specification (version 1.5), summarised in the README.
 
 **Purpose:** A shortlist of 20 requirements selected for relatively straightforward **equivalence partitioning (EP)**, **boundary value analysis (BVA)**, **statement coverage**, and **branch coverage** testing.
 
@@ -54,8 +54,8 @@ Record **actual** outputs and **Pass/Fail** only after running the tests. Statem
 
 ## Source references
 
-- 42 *Pacman*, **§5.1–5.5** (PDF pages 10–12): command-line usage, configuration, maze integration, highscore rules.
-- 42 *Pacman*, **§6.1–6.8** (PDF pages 13–17): level structure, player movement, ghosts, scoring, progression, interface.
+- Original *Pac-Man* specification, **§5.1–5.5**: command-line usage, configuration, maze integration, highscore rules.
+- Original *Pac-Man* specification, **§6.1–6.8**: level structure, player movement, ghosts, scoring, progression, interface.
 - SE430 *Software Testing Project* (`Project description(1).docx`), pages 1–4: at least 20 Gherkin BDD requirements, EP, 2-BVA, statement coverage, and branch coverage.
 
-**Course compatibility note:** The SE430 document specifies Java/JUnit for software engineering students, while the original 42 project specifies Python. Your implementation should follow the requirements for your course and major.
+**Course compatibility note:** The SE430 document specifies Java/JUnit for software engineering students, while this game was built in Python. Your implementation should follow the requirements for your course and major.

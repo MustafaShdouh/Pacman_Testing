@@ -22,6 +22,10 @@ from rules import (ATE_SUPER, EAT_GHOST, GHOST_RESPAWN_DELAY_MS, LOSE_LIFE,
                    is_super_active, is_time_up, is_victory, turn)
 
 
+# Seed of the first level's maze, so the first layout is always the same.
+# Later levels use seed 0, which means a new random maze each time.
+FIRST_MAZE_SEED = 2026
+
 # Pac-Man sprite index for each direction (see `draw_pacman`).
 PACMAN_SPRITES = {0: 0, 1: 3, 2: 1, 3: 2}
 

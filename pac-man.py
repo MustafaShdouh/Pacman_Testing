@@ -3,7 +3,8 @@ import sys
 import os
 from configuration import Configuration
 from menu import create_menu, pause_game
-from game import GameState, update_game, create_maze, generate_pacgums
+from game import (FIRST_MAZE_SEED, GameState, create_maze, generate_pacgums,
+                  update_game)
 from assets import GAME_IMAGES
 from time import time
 from ghost import Ghost, GhostType
@@ -39,7 +40,7 @@ def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
     state = "main"
     idx = 0
     speed = 2
-    maze, maze_obj = create_maze(42)
+    maze, maze_obj = create_maze(FIRST_MAZE_SEED)
     start_time = 0.0
     total_paused_time = 0
     points: dict[str, int] = dict()
