@@ -1,6 +1,6 @@
-pygame-ce
-pydantic
-pyinstaller
-flake8
-mypy
+python3-pygame-ce
+python3-pydantic
+python3-pyinstaller
+python3-flake8
+python3-mypy
 mazegenerator-2.1.0-py3-none-any.whl
