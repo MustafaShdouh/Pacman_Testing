@@ -1224,3 +1224,62 @@ def elroy_speed(stage: int, base_speed: float,
     if stage == 2:
         return max(base_speed, pacman_speed * ELROY_SPEED_RATIOS[1])
     return base_speed
+
+
+# Touching ghosts ----------------------------------------------------------
+
+# Pac-Man and a ghost touch when their positions are closer than this
+# share of a cell on both axes.
+TOUCH_REACH = 0.45
+
+
+def is_touching(first: tuple[int, int], second: tuple[int, int],
+                reach: float = TOUCH_REACH * CELL_SIZE) -> bool:
+    """Check whether two sprites overlap enough to count as touching.
+
+    Args:
+        first: The first sprite's pixel position.
+        second: The second sprite's pixel position.
+        reach: Largest gap on each axis, in pixels, that still counts.
+
+    Returns:
+        True if both the x and y gaps are smaller than `reach`.
+    """
+
+    if abs(first[0] - second[0]) >= reach:
+        return False
+    if abs(first[1] - second[1]) >= reach:
+        return False
+    return True
+
+
+def crossed_paths(pacman_from: tuple[int, int], pacman_to: tuple[int, int],
+                  pacman_at: tuple[int, int], ghost_from: tuple[int, int],
+                  ghost_to: tuple[int, int],
+                  ghost_at: tuple[int, int]) -> bool:
+    """Check whether Pac-Man and a ghost passed through each other.
+
+    When they swap cells head-on in one frame, they may never be close
+    enough to touch. They count as touching once they have crossed.
+
+    Args:
+        pacman_from: Pixel position of the cell Pac-Man is leaving.
+        pacman_to: Pixel position of the cell he is heading to.
+        pacman_at: His pixel position now.
+        ghost_from: Pixel position of the cell the ghost is leaving.
+        ghost_to: Pixel position of the cell it is heading to.
+        ghost_at: Its pixel position now.
+
+    Returns:
+        True if they are swapping cells and have met or passed each
+        other.
+    """
+
+    if pacman_from == pacman_to:
+        return False
+    if ghost_to != pacman_from or ghost_from != pacman_to:
+        return False
+    axis = 0 if pacman_from[0] != pacman_to[0] else 1
+    before = pacman_from[axis] - ghost_from[axis]
+    now = pacman_at[axis] - ghost_at[axis]
+    return before * now <= 0

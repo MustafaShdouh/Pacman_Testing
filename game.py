@@ -17,15 +17,18 @@ from time import time
 from ghost import Ghost
 from random import randint
 from rules import (ATE_SUPER, CELL_SIZE, EATEN_HOME_WAIT_MS, EAT_GHOST,
-                   LOSE_LIFE, SCATTER, advance_step, advance_wave, auto_move,
-                   consume_pacgum, elroy_speed, elroy_stage,
-                   frightened_duration_ms, get_next_cell, get_open_sides,
-                   get_remaining_time, ghost_base_speed,
+                   LOSE_LIFE, NO_EFFECT, SCATTER, advance_step, advance_wave,
+                   auto_move, consume_pacgum, crossed_paths, elroy_speed,
+                   elroy_stage, frightened_duration_ms, get_next_cell,
+                   get_open_sides, get_remaining_time, ghost_base_speed,
                    ghost_collision_outcome, is_game_over, is_inside_maze,
                    is_level_complete, is_past_halfway, is_reverse, is_time_up,
-                   is_victory, move, reverse_step, step_position, turn,
-                   wave_schedule)
+                   is_touching, is_victory, move, reverse_step, step_position,
+                   turn, wave_schedule)
 
+
+# Seconds everything holds still after Pac-Man eats a ghost.
+EAT_FREEZE_TIME = 0.5
 
 # Frame rate of the main loop.
 FPS = 60
@@ -89,6 +92,8 @@ class GameState:
         wave_mode: The current wave, `SCATTER` or `CHASE`.
         level_pacgums: Pacgums the current level started with, super
             pacgums included.
+        freeze_timer: Seconds left of the short freeze after a ghost is
+            eaten.
     """
 
     score: int = 0
@@ -106,6 +111,7 @@ class GameState:
     wave_timer: float = 0.0
     wave_mode: str = SCATTER
     level_pacgums: int = 0
+    freeze_timer: float = 0.0
 
     def place_pacman(self, position: tuple[int, int]) -> None:
         """Put Pac-Man on a cell, standing still.
@@ -501,10 +507,60 @@ def move_pacman(game: GameState, available: list[list[int]], width: int,
     return eat_at
 
 
+def collide(game: GameState, ghost: Ghost, invincible: bool) -> str:
+    """Decide what happens between Pac-Man and one ghost this frame.
+
+    They meet when their sprites touch, or when they swap cells head-on
+    and pass through each other.
+
+    Args:
+        game: State kept across frames, read for Pac-Man's position.
+        ghost: The ghost.
+        invincible: Whether cheat mode invincibility is on.
+
+    Returns:
+        `LOSE_LIFE`, `EAT_GHOST` or `NO_EFFECT`, from
+        `rules.ghost_collision_outcome` (R12).
+    """
+
+    pacman = game.position
+    ghost_at = ghost.position
+    met = is_touching(pacman, ghost_at) or crossed_paths(
+        game.origin, game.target, pacman,
+        Ghost.cell_to_pixels(ghost.origin), Ghost.cell_to_pixels(ghost.cell),
+        ghost_at)
+    return ghost_collision_outcome(met, ghost.is_frightened, ghost.is_dead,
+                                   invincible)
+
+
+def find_collision(game: GameState, ghosts: list[Ghost],
+                   invincible: bool) -> tuple[str, Ghost] | None:
+    """Find the first ghost meeting Pac-Man with an effect.
+
+    Args:
+        game: State kept across frames, read for Pac-Man's position.
+        ghosts: The four ghosts.
+        invincible: Whether cheat mode invincibility is on.
+
+    Returns:
+        A tuple of (outcome, ghost), or None if nothing happens.
+    """
+
+    for ghost in ghosts:
+        outcome = collide(game, ghost, invincible)
+        if outcome != NO_EFFECT:
+            return outcome, ghost
+    return None
+
+
 def move_ghosts(game: GameState, ghosts: list[Ghost], maze: list[list[int]],
                 width: int, maze_top: int, elapsed: float, now: int,
-                level: int, remaining: int) -> None:
+                level: int, remaining: int,
+                invincible: bool) -> tuple[str, Ghost] | None:
     """Run the scatter and chase waves, and move every ghost one frame.
+
+    Each ghost is checked against Pac-Man right after it moves, and
+    the frame stops at the first one that meets him with an effect.
 
     Args:
         game: State kept across frames. Read for Pac-Man's position, and
@@ -517,6 +573,11 @@ def move_ghosts(game: GameState, ghosts: list[Ghost], maze: list[list[int]],
         now: Current tick time, in milliseconds.
         level: Current level number.
         remaining: Pacgums left, used for Blinky's Cruise Elroy stage.
+        invincible: Whether cheat mode invincibility is on.
+
+    Returns:
+        A tuple of (outcome, ghost) for the ghost that met Pac-Man, or
+        None.
     """
 
     pacman = Ghost.get_indices(game.target, width, maze_top)
@@ -548,6 +609,10 @@ def move_ghosts(game: GameState, ghosts: list[Ghost], maze: list[list[int]],
                 stage, ghost.base_speed, PACMAN_CELLS_PER_SECOND))
         target = ghost.target(pacman, game.direction, moving, blinky)
         ghost.step(elapsed, target, pacman, maze, ghosts)
+        outcome = collide(game, ghost, invincible)
+        if outcome != NO_EFFECT:
+            return outcome, ghost
+    return None
 
 
 def update_game(window: pygame.Surface, maze: list[list[int]],
@@ -600,6 +665,7 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
         for ghost in ghosts:
             ghost.reset(base_speed)
         game.wave_index, game.wave_timer, game.wave_mode = 0, 0.0, SCATTER
+        game.freeze_timer = 0.0
         converted = True
 
     height = ((points["height"] - (14 * 48)) // 2)
@@ -634,25 +700,42 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
             state = "pause"
             pause_start_time = time()
 
-    gates = get_cheat_gates(points) if cheat else {}
-    eat_at = move_pacman(game, available, width, maze_top, elapsed, gates)
+    remaining = get_remaining_time(config['level_max_time'],
+                                   count_time(start_time, time()),
+                                   paused_time)
+    invincible = game.invincible and cheat
+    hit = None
 
-    if eat_at is not None:
-        game.score, eaten = consume_pacgum(pacgums, eat_at, game.score,
-                                           config)
-        if eaten == ATE_SUPER:
-            game.super_start_time = now
-            for ghost in ghosts:
-                ghost.frighten(now)
-        if is_level_complete(pacgums['total_pacgums']):
-            state = "next level"
+    if is_time_up(remaining):
+        state = 'time out'
+        config['lives'] = 1
+    elif game.freeze_timer > 0:
+        # Everything holds still for a moment after a ghost is eaten.
+        game.freeze_timer -= elapsed
+    else:
+        gates = get_cheat_gates(points) if cheat else {}
+        eat_at = move_pacman(game, available, width, maze_top, elapsed,
+                             gates)
+
+        if eat_at is not None:
+            game.score, eaten = consume_pacgum(pacgums, eat_at, game.score,
+                                               config)
+            if eaten == ATE_SUPER:
+                game.super_start_time = now
+                for ghost in ghosts:
+                    ghost.frighten(now)
+            if is_level_complete(pacgums['total_pacgums']):
+                state = "next level"
+
+        hit = find_collision(game, ghosts, invincible)
+        if hit is None:
+            hit = move_ghosts(game, ghosts, maze, width, maze_top, elapsed,
+                              now, level, pacgums['total_pacgums'],
+                              invincible)
 
     if game.direction != -1:
         game.pacman_idx = PACMAN_SPRITES[game.direction]
     x, y = game.position
-
-    move_ghosts(game, ghosts, maze, width, maze_top, elapsed, now, level,
-                pacgums['total_pacgums'])
 
     font = get_font(28)
     score_text = font.render(f'Score:{game.score}', True, (242, 221, 176))
@@ -660,13 +743,6 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
 
     level_text = font.render(f'Level:{level}', True, (255, 140, 66))
     window.blit(level_text, (width + 900, height - 52))
-
-    remaining = get_remaining_time(config['level_max_time'],
-                                   count_time(start_time, time()),
-                                   paused_time)
-    if is_time_up(remaining):
-        state = 'time out'
-        config['lives'] = 1
 
     time_text = font.render(f'Time\n {remaining}', True,
                             (38, 26, 18))
@@ -702,30 +778,28 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
     ready_text = font.render(f"   {config["lives"] - 1} lives\
                              \n\n Be careful !", True, (242, 221, 176))
 
-    for ghost in ghosts:
+    outcome = hit[0] if hit is not None else NO_EFFECT
+    if state == 'time out':
+        outcome = LOSE_LIFE
 
-        collided = ghost.check_collision((x, y), width, maze_top)
-        outcome = ghost_collision_outcome(collided or state == "time out",
-                                          ghost.is_frightened, ghost.is_dead,
-                                          game.invincible and cheat)
+    if outcome == LOSE_LIFE:
 
-        if outcome == LOSE_LIFE:
+        config['lives'] -= 1
+        state = "collision"
+        blur_screen(window)
 
-            config['lives'] -= 1
-            state = "collision"
-            blur_screen(window)
-
-            if not is_game_over(config['lives']):
-                window.blit(ready_text, (points['width'] // 2 - 300,
-                                         points['height'] // 2 - 100))
-            else:
-                over_text = font.render("Game Over :( ",
-                                        True, (255, 0, 0))
-                window.blit(over_text, (points['width'] // 2 - 300,
-                                        points['height'] // 2 - 100))
-        elif outcome == EAT_GHOST:
-            game.score += config['points_per_ghost']
-            ghost.eat(now)
+        if not is_game_over(config['lives']):
+            window.blit(ready_text, (points['width'] // 2 - 300,
+                                     points['height'] // 2 - 100))
+        else:
+            over_text = font.render("Game Over :( ",
+                                    True, (255, 0, 0))
+            window.blit(over_text, (points['width'] // 2 - 300,
+                                    points['height'] // 2 - 100))
+    elif outcome == EAT_GHOST and hit is not None:
+        game.score += config['points_per_ghost']
+        hit[1].eat(now)
+        game.freeze_timer = EAT_FREEZE_TIME
 
     if state == 'next level' and not is_victory(level):
 

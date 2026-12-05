@@ -407,24 +407,6 @@ class Ghost:
                 image = "scared"
         window.blit(GAME_IMAGES[image], self.position)
 
-    def check_collision(self, pacman_point: tuple[int, int], width: int,
-                        height: int) -> bool:
-        """Check whether the ghost and Pac-Man are in the same cell.
-
-        Args:
-            pacman_point: Pac-Man's position in pixels, as (x, y).
-            width: Horizontal pixel offset of the maze's top-left corner.
-            height: Vertical pixel offset of the maze's top-left corner.
-
-        Returns:
-            True if they share a cell, False otherwise.
-        """
-
-        point_1 = Ghost.get_indices(self.position, width, height)
-        point_2 = Ghost.get_indices(pacman_point, width, height)
-
-        return point_1 == point_2
-
     @staticmethod
     def get_indices(point: tuple[int, int], width: int,
                     height: int) -> tuple[int, int]:
