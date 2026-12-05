@@ -121,6 +121,7 @@ def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
                 y = y - y % 48
                 game.place_pacman((x, y))
                 pacgums = generate_pacgums(maze, points)
+                game.level_pacgums = pacgums['total_pacgums']
                 total_paused_time = 0
                 start_time = time()
                 converted = False
@@ -151,6 +152,7 @@ def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
             y = y - y % 48
             game.place_pacman((x, y))
             pacgums = generate_pacgums(maze, points)
+            game.level_pacgums = pacgums['total_pacgums']
             total_paused_time = 0
             game.score = 0
             keys['lives'] = lives

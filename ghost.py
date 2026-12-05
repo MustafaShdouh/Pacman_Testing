@@ -263,6 +263,24 @@ class Ghost:
             self.mode = wave_mode
             self.reverse()
 
+    def cruise_elroy(self, stage: int, speed: float) -> None:
+        """Apply Blinky's Cruise Elroy stage.
+
+        Only a scattering or chasing ghost is affected. In stage 2 he
+        also stops scattering and chases.
+
+        Args:
+            stage: Cruise Elroy stage, from `rules.elroy_stage`.
+            speed: His speed for that stage, from `rules.elroy_speed`.
+        """
+
+        if self.mode not in (SCATTER, CHASE):
+            return
+        if speed != self.speed:
+            self.set_speed(speed)
+        if stage == 2 and self.mode == SCATTER:
+            self.mode = CHASE
+
     def target(self, pacman: tuple[int, int], pacman_direction: int,
                pacman_moving: bool,
                blinky: tuple[int, int]) -> tuple[int, int]:

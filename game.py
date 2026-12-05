@@ -18,8 +18,9 @@ from ghost import Ghost
 from random import randint
 from rules import (ATE_SUPER, CELL_SIZE, EATEN_HOME_WAIT_MS, EAT_GHOST,
                    LOSE_LIFE, SCATTER, advance_step, advance_wave, auto_move,
-                   consume_pacgum, frightened_duration_ms, get_next_cell,
-                   get_open_sides, get_remaining_time, ghost_base_speed,
+                   consume_pacgum, elroy_speed, elroy_stage,
+                   frightened_duration_ms, get_next_cell, get_open_sides,
+                   get_remaining_time, ghost_base_speed,
                    ghost_collision_outcome, is_game_over, is_inside_maze,
                    is_level_complete, is_past_halfway, is_reverse, is_time_up,
                    is_victory, move, reverse_step, step_position, turn,
@@ -86,6 +87,8 @@ class GameState:
             `rules.wave_schedule`.
         wave_timer: Seconds spent in the current wave.
         wave_mode: The current wave, `SCATTER` or `CHASE`.
+        level_pacgums: Pacgums the current level started with, super
+            pacgums included.
     """
 
     score: int = 0
@@ -102,6 +105,7 @@ class GameState:
     wave_index: int = 0
     wave_timer: float = 0.0
     wave_mode: str = SCATTER
+    level_pacgums: int = 0
 
     def place_pacman(self, position: tuple[int, int]) -> None:
         """Put Pac-Man on a cell, standing still.
@@ -499,7 +503,7 @@ def move_pacman(game: GameState, available: list[list[int]], width: int,
 
 def move_ghosts(game: GameState, ghosts: list[Ghost], maze: list[list[int]],
                 width: int, maze_top: int, elapsed: float, now: int,
-                level: int) -> None:
+                level: int, remaining: int) -> None:
     """Run the scatter and chase waves, and move every ghost one frame.
 
     Args:
@@ -512,6 +516,7 @@ def move_ghosts(game: GameState, ghosts: list[Ghost], maze: list[list[int]],
         elapsed: Seconds since the last frame.
         now: Current tick time, in milliseconds.
         level: Current level number.
+        remaining: Pacgums left, used for Blinky's Cruise Elroy stage.
     """
 
     pacman = Ghost.get_indices(game.target, width, maze_top)
@@ -519,6 +524,7 @@ def move_ghosts(game: GameState, ghosts: list[Ghost], maze: list[list[int]],
     blinky = next((ghost.cell for ghost in ghosts if ghost.name == "blinky"),
                   pacman)
     frightened_ms = frightened_duration_ms(level)
+    stage = elroy_stage(remaining, game.level_pacgums, level)
 
     # The waves are on hold while any ghost is frightened.
     if not any(ghost.is_frightened for ghost in ghosts):
@@ -528,11 +534,18 @@ def move_ghosts(game: GameState, ghosts: list[Ghost], maze: list[list[int]],
         if switched and game.wave_index < len(schedule):
             game.wave_mode = schedule[game.wave_index][0]
             for ghost in ghosts:
+                # In Cruise Elroy stage 2, Blinky doesn't scatter.
+                if (ghost.name == "blinky" and stage == 2
+                        and game.wave_mode == SCATTER):
+                    continue
                 ghost.switch_wave(game.wave_mode)
 
     for ghost in ghosts:
         ghost.update_mode(now, frightened_ms, EATEN_HOME_WAIT_MS,
                           game.wave_mode)
+        if ghost.name == "blinky":
+            ghost.cruise_elroy(stage, elroy_speed(
+                stage, ghost.base_speed, PACMAN_CELLS_PER_SECOND))
         target = ghost.target(pacman, game.direction, moving, blinky)
         ghost.step(elapsed, target, pacman, maze, ghosts)
 
@@ -638,7 +651,8 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
         game.pacman_idx = PACMAN_SPRITES[game.direction]
     x, y = game.position
 
-    move_ghosts(game, ghosts, maze, width, maze_top, elapsed, now, level)
+    move_ghosts(game, ghosts, maze, width, maze_top, elapsed, now, level,
+                pacgums['total_pacgums'])
 
     font = get_font(28)
     score_text = font.render(f'Score:{game.score}', True, (242, 221, 176))

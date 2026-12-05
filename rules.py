@@ -1160,3 +1160,67 @@ def closest_move(moves: list[tuple[int, tuple[int, int]]],
             best = move
             best_distance = distance
     return best
+
+
+# Cruise Elroy (Blinky) ----------------------------------------------------
+
+# Blinky's speed in each Cruise Elroy stage, as a share of Pac-Man's.
+ELROY_SPEED_RATIOS = (0.875, 1.025)
+
+
+def elroy_stage(remaining: int, total: int, level: int) -> int:
+    """Return Blinky's Cruise Elroy stage.
+
+    Blinky speeds up when few pacgums are left: stage 1 below the first
+    threshold, and stage 2, where he also stops scattering, below the
+    second. The thresholds are 20 and 10 on level 1, 30 and 15 on level
+    2, 40 and 20 on levels 3 and 4, and 50 and 25 after that. A level
+    with fewer than 100 pacgums uses a fifth and a tenth of its total
+    instead (at least 4 and 2).
+
+    Args:
+        remaining: Pacgums left, super pacgums included.
+        total: Pacgums the level started with.
+        level: Current level, from 1.
+
+    Returns:
+        0, 1 or 2.
+    """
+
+    if level <= 1:
+        first, second = 20, 10
+    elif level == 2:
+        first, second = 30, 15
+    elif level <= 4:
+        first, second = 40, 20
+    else:
+        first, second = 50, 25
+    if 0 < total < 100:
+        first = max(4, total // 5)
+        second = max(2, total // 10)
+    if remaining <= second:
+        return 2
+    if remaining <= first:
+        return 1
+    return 0
+
+
+def elroy_speed(stage: int, base_speed: float,
+                pacman_speed: float) -> float:
+    """Return Blinky's speed in a Cruise Elroy stage.
+
+    Args:
+        stage: Cruise Elroy stage, from `elroy_stage`.
+        base_speed: Blinky's normal speed on this level.
+        pacman_speed: Pac-Man's speed, in cells per second.
+
+    Returns:
+        87.5% of Pac-Man's speed in stage 1 and 102.5% in stage 2, but
+        never less than `base_speed`. In stage 0, `base_speed`.
+    """
+
+    if stage == 1:
+        return max(base_speed, pacman_speed * ELROY_SPEED_RATIOS[0])
+    if stage == 2:
+        return max(base_speed, pacman_speed * ELROY_SPEED_RATIOS[1])
+    return base_speed
