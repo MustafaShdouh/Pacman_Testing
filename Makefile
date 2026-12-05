@@ -10,8 +10,7 @@ build:
 	./build.sh
 
 install: venv
-	@$(PIP) install -q pygame-ce pydantic
-	@$(PIP) install -q mazegenerator-2.1.0-py3-none-any.whl
+	@$(PIP) install -q -r requirements.txt
 
 
 run: install

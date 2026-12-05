@@ -9,7 +9,7 @@ module-level globals. Directions are numbered 0 (up), 1 (right),
 """
 import pygame
 from dataclasses import dataclass
-from mazegenerator import MazeGenerator
+from maze_generator import MazeGenerator
 from assets import GAME_IMAGES, FONT
 from typing import Any
 from time import time
@@ -188,7 +188,7 @@ def generate_pacgums(maze: list[list[int]],
     """Randomly place pacgums on the maze.
 
     Each cell has a 50% chance of getting a pacgum, except fully closed
-    cells (the "42"), the super pacgum cells and the ghost spawn cells.
+    cells, the super pacgum cells and the ghost spawn cells.
 
     Args:
         maze: Maze cells, as returned by `create_maze`.
@@ -264,6 +264,26 @@ def get_special_cells(maze: list[list[int]], points: dict[str, int]) -> (
             x += 48
 
     return super_pacgums, ghosts
+
+
+def blur_screen(window: pygame.Surface) -> None:
+    """Blur and darken what is currently drawn on the window.
+
+    Used behind the "lives left", "Game Over" and "Level N" messages.
+    The blur is made from the current frame, so it always matches the
+    maze on screen.
+
+    Args:
+        window: The pygame surface to blur in place.
+    """
+
+    width, height = window.get_size()
+    small = pygame.transform.smoothscale(window, (max(1, width // 12),
+                                                  max(1, height // 12)))
+    window.blit(pygame.transform.smoothscale(small, (width, height)), (0, 0))
+    shade = pygame.Surface((width, height), pygame.SRCALPHA)
+    shade.fill((0, 0, 0, 110))
+    window.blit(shade, (0, 0))
 
 
 def draw_pacman(window: pygame.Surface, idx: int, x: int, y: int) -> None:
@@ -498,7 +518,7 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
 
             config['lives'] -= 1
             state = "collision"
-            window.blit(GAME_IMAGES["blur"], (0, 0))
+            blur_screen(window)
 
             if not is_game_over(config['lives']):
                 window.blit(ready_text, (points['width'] // 2 - 300,
@@ -515,7 +535,7 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
     if state == 'next level' and not is_victory(level):
 
         level_text = font.render(f"Level {level + 1}", True, (242, 221, 176))
-        window.blit(GAME_IMAGES["blur"], (0, 0))
+        blur_screen(window)
         window.blit(level_text, (points['width'] // 2 - 120,
                                  points['height'] // 2 - 100))
 
