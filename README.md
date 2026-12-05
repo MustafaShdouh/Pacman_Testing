@@ -16,14 +16,26 @@ and the course brief is in `Project description.docx`.
 The player guides Pac-Man through a 28 x 14 maze, eating pacgums while
 four ghosts (Inky, Clyde, Blinky and Pinky) chase him.
 
-- **Pacgums** give points. A level is complete when every pacgum is eaten.
+- **Ghosts** take turns scattering to their corners and chasing, on a
+  timed schedule per level. While chasing, Blinky goes straight for
+  Pac-Man, Pinky aims 4 cells ahead of him, Inky closes a pincer with
+  Blinky, and Clyde backs off when he gets close. Ghosts get faster on
+  later levels, and Blinky speeds up when few pacgums are left.
+
+- **Pacgums** give points. Pac-Man eats one when he is halfway into its
+  cell. A level is complete when every pacgum is eaten.
 - **Super pacgums** sit in the four corners. Eating one gives more points
-  and makes the ghosts edible for 7 seconds. An eaten ghost goes back to
-  its corner and comes back after 5 seconds.
-- **Lives:** touching a ghost that isn't edible costs one life. The game
-  ends at zero lives.
+  and frightens the ghosts: they slow down, turn around, run from
+  Pac-Man and can be eaten. It lasts 6.5 seconds on level 1, a little
+  less each level (never under 4), and the ghosts flash for the last 2.
+  Eating a ghost freezes the game for half a second. An eaten ghost's
+  eyes go back to its corner, and it comes back 3 seconds after getting
+  there.
+- **Lives:** touching a ghost that isn't frightened costs one life. The
+  game ends at zero lives.
 - **Time limit:** each level has a time limit (`level_max_time`). Running
-  out of time ends the game.
+  out of time costs one life, and the timer restarts after every lost
+  life.
 - **Levels:** there are 10 levels, each with a new random maze. Score and
   lives carry over to the next level, and finishing level 10 wins.
 - **Highscores:** at the end of a game the player can enter a name of up
@@ -43,8 +55,9 @@ four ghosts (Inky, Clyde, Blinky and Pinky) chase him.
 | `Space` or `Enter` | Select a menu option |
 | `K`, `N`, `H` (cheat mode only) | Toggle invincibility, skip the level, add a life |
 
-The game runs at a fixed 60 frames per second, and all movement is in
-pixels per frame, so it plays at the same speed on every machine.
+The game runs at 60 frames per second. Pac-Man and the ghosts move from
+cell to cell on a timer driven by real time, so a dropped frame doesn't
+slow them down.
 
 ## Setup
 
@@ -120,6 +133,7 @@ for the equivalence classes and BVA values.
 | R15, R16 next level and victory | `advance_level`, `is_victory` |
 | R17 super pacgum duration | `is_super_active` |
 | R18 ghost respawn delay | `is_respawn_due` |
+| Ghost behaviour (not one of R01 to R20) | `ghost_base_speed`, `frightened_duration_ms`, `wave_schedule`, `advance_wave`, the `*_target` functions, `ghost_moves`, `corridor_distances`, `elroy_stage` and the rest of the Ghosts sections |
 | R19 configuration defaults | `parse_config_text`, `resolve_config_value` (file handling in `configuration.py`) |
 | R20 missing or broken highscores file | `highscores.load_highscores` |
 
@@ -151,8 +165,8 @@ Notes for writing tests:
 | `pac-man.py` | Entry point and main loop: reads the config, runs the state machine (menu, game, pause, collision, next level, name input) at 60 FPS |
 | `rules.py` | Pure game rules, one or two functions per requirement. This is what the tests target. |
 | `game.py` | Drawing a level, reading the keyboard, and calling the rules each frame. `GameState` holds score, direction and timers. |
-| `ghost.py` | `Ghost` class: spawn cells, pathfinding, movement, collision and respawn |
-| `maze_generator.py` | Random maze generation and shortest path search used by the ghosts |
+| `ghost.py` | `Ghost` class: home cells, modes (scatter, chase, frightened, eaten), movement and drawing |
+| `maze_generator.py` | Random maze generation |
 | `menu.py` | Main menu, controls screen, pause menu and the highscore board |
 | `name_parser.py` | Name entry screen and saving a highscore |
 | `highscores.py` | Reading and writing `highscores.json` |
@@ -167,16 +181,17 @@ Notes for writing tests:
 
 `pac-man.py` runs one loop that draws a frame for the current state and
 then waits for the next 1/60 s tick. During a level, `game.update_game`
-reads every keyboard event, moves Pac-Man 3 pixels and each ghost 1 pixel,
-eats a pacgum when Pac-Man is exactly on a cell, checks ghost collisions,
-and draws the HUD. Each decision (can Pac-Man turn here, did he lose a
+reads every keyboard event, moves Pac-Man and the ghosts by the time
+passed since the last frame, eats a pacgum when Pac-Man is halfway into
+its cell, checks whether he touches a ghost, and draws the HUD. Each decision (can Pac-Man turn here, did he lose a
 life, is the level finished) is made by calling a function in `rules.py`.
 
 Each maze cell is stored as a 4-bit wall mask: 1 is the north wall, 2
 east, 4 south and 8 west, so 0 is an open cell and 15 a closed one. The
 first level always uses the same seed (`FIRST_MAZE_SEED` in `game.py`);
-later levels get a new random maze. Ghosts find their way with a
-breadth-first shortest path search on the same maze.
+later levels get a new random maze. Ghosts find their way by counting
+the steps to their target along the corridors, a breadth-first search
+on the same maze (`rules.corridor_distances`).
 
 ## Team
 
