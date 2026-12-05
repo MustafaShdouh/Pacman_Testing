@@ -1,4 +1,5 @@
-from json import loads, JSONDecodeError
+from json import JSONDecodeError
+from rules import DEFAULT_CONFIG, parse_config_text, resolve_config_value
 
 
 class Configuration:
@@ -6,77 +7,66 @@ class Configuration:
 
     Settings live in a class-level dict, so they are read directly from
     the class without creating an instance. Call `load_config` once at
-    startup to override the defaults from `config.json`.
+    startup to override the defaults from the config file.
+
+    The parsing and validation rules are in rules.py
+    (`parse_config_text` and `resolve_config_value`), so they can be
+    tested without a file. `build_config` returns the settings without
+    touching `specs`, which keeps tests free of shared state.
 
     Attributes:
         specs: Mapping of setting names to integer values. Defaults are
             lives, points_per_pacgum, points_per_super_pacgum,
-            points_per_ghost, seed and level_max_time (in seconds).
+            points_per_ghost and level_max_time (in seconds).
     """
 
-    specs: dict[str, int] = {
-        "lives": 3,
-        "points_per_pacgum": 10,
-        "points_per_super_pacgum": 50,
-        "points_per_ghost": 200,
-        "level_max_time": 150
-    }
+    specs: dict[str, int] = dict(DEFAULT_CONFIG)
 
-    @classmethod
-    def load_config(cls, file_name: str) -> None:
-        """Load settings from config.json into `specs`.
+    @staticmethod
+    def build_config(file_name: str,
+                     defaults: dict[str, int]) -> dict[str, int]:
+        """Read a config file and return the settings to use (R19).
 
-        Reads config.json from the current working directory. Keys are
-        lowercased, and only integer values are applied; anything else
-        is ignored. If the file is missing or contains invalid JSON, a
-        message is printed and the default values are used.
+        Keys are lowercased, and only positive integer values are
+        applied; anything else falls back to the default with a printed
+        message. If the file is missing or contains invalid JSON, a
+        message is printed and a copy of the defaults is returned.
+
+        Args:
+            file_name: Path of the config file.
+            defaults: The value to use for each setting when the file's
+                value is missing or invalid.
+
+        Returns:
+            A new dict with one value per key of `defaults`.
         """
 
-        data = ''
-        config = dict()
+        specs = dict(defaults)
 
         try:
             with open(file_name, 'r') as file:
-
-                lines = file.readlines()
-                for i in range(len(lines)):
-
-                    line = lines[i].strip(' \n')
-
-                    if '#' in line:
-
-                        if line[0] == '#':
-                            continue
-
-                        line = lines[i].split('#')[0]
-
-                    data += line.lower()
-
-                config = loads(data)
-
+                config = parse_config_text(file.readlines())
         except FileNotFoundError:
             print("Config file doesn't exist. Clamping to safe defaults.")
-            return
+            return specs
         except JSONDecodeError:
             print("Wrong JSON format in config.json."
                   " Clamping to safe defaults.")
-            return
+            return specs
 
-        for key in cls.specs.keys():
+        for key, default in defaults.items():
+            specs[key], message = resolve_config_value(key, config, default)
+            if message:
+                print(message)
 
-            try:
-                value = config[key]
+        return specs
 
-                if type(value) is int:
+    @classmethod
+    def load_config(cls, file_name: str) -> None:
+        """Load settings from a config file into `specs`.
 
-                    if value > 0:
-                        cls.specs[key] = value
+        Args:
+            file_name: Path of the config file.
+        """
 
-                    else:
-                        print(f'{key} value is too low, using default')
-
-                else:
-                    print(f'Invalid type for {key} value. Should be int')
-
-            except KeyError:
-                print(f'Missing {key} pair in config file, using default.')
+        cls.specs.update(cls.build_config(file_name, cls.specs))

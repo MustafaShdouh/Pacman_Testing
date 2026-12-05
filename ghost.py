@@ -3,6 +3,7 @@ from mazegenerator import MazeGenerator
 from assets import GAME_IMAGES
 from enum import Enum
 from random import randint
+from rules import is_respawn_due
 
 MOVE_GHOST = pygame.USEREVENT + 1
 
@@ -249,27 +250,29 @@ class Ghost:
 
         return (column, row)
 
-    def can_respawn(self, milliseconds: int) -> bool:
-        """Revive the ghost if it has been dead long enough.
+    def can_respawn(self, now: int, milliseconds: int) -> bool:
+        """Revive the ghost if it has been dead long enough (R18).
+
+        The timing rule is `rules.is_respawn_due`.
 
         Args:
+            now: Current tick time, in milliseconds.
             milliseconds: Time the ghost has to stay dead.
 
         Returns:
             True if the ghost was revived by this call, False otherwise.
         """
 
-        if self.death_time:
-            if pygame.time.get_ticks() - self.death_time > milliseconds:
-
-                self.death_time = 0.0
-                self.is_dead = False
-                return True
+        if is_respawn_due(self.death_time, now, milliseconds):
+            self.death_time = 0.0
+            self.is_dead = False
+            return True
 
         return False
 
     def update_path(self, point: tuple[int, int], milliseconds: int,
-                    is_super: bool, width: int, height: int) -> None:
+                    is_super: bool, width: int, height: int,
+                    now: int) -> None:
         """Recompute the path when needed.
 
         Only runs while the ghost is exactly on a cell. A new path is
@@ -282,6 +285,7 @@ class Ghost:
             is_super: Whether a super pacgum is active.
             width: Horizontal pixel offset of the maze's top-left corner.
             height: Vertical pixel offset of the maze's top-left corner.
+            now: Current tick time, in milliseconds.
         """
 
         if not self.step_count:  # Has to be in the middle of the cell
@@ -290,12 +294,12 @@ class Ghost:
             # -game just started
             # -pacman ate a super -> needs to run away
             # -it reached its destination
-            if (pygame.time.get_ticks() - self.path_time > milliseconds
+            if (now - self.path_time > milliseconds
                or not self.path_time or is_super
                or len(self.path) == self.path_index):
 
                 self.set_path(point, is_super, width, height)
-                self.path_time = pygame.time.get_ticks()
+                self.path_time = now
 
     def follow_path(self, window: pygame.Surface, is_super: bool) -> None:
         """Move the ghost one step along its path and draw it.
@@ -322,12 +326,15 @@ class Ghost:
                     self.path_index += 1
                     self.step_count = 0
 
-    def eat_ghost(self) -> None:
+    def eat_ghost(self, now: int) -> None:
         """Mark the ghost as eaten and send it back to its spawn cell.
 
         Records the time of death, which `can_respawn` uses later.
+
+        Args:
+            now: Current tick time, in milliseconds.
         """
 
-        self.death_time = pygame.time.get_ticks()
+        self.death_time = now
         self.reset(True)
         self.is_dead = True
