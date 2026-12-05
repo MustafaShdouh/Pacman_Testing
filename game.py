@@ -23,8 +23,8 @@ from rules import (ATE_SUPER, CELL_SIZE, EATEN_HOME_WAIT_MS, EAT_GHOST,
                    get_open_sides, get_remaining_time, ghost_base_speed,
                    ghost_collision_outcome, is_game_over, is_inside_maze,
                    is_level_complete, is_past_halfway, is_reverse, is_time_up,
-                   is_touching, is_victory, move, reverse_step, step_position,
-                   turn, wave_schedule)
+                   is_touching, is_victory, move, reverse_step, spawn_cell,
+                   step_position, turn, wave_schedule)
 
 
 # Seconds everything holds still after Pac-Man eats a ghost.
@@ -114,15 +114,18 @@ class GameState:
     freeze_timer: float = 0.0
 
     def place_pacman(self, position: tuple[int, int]) -> None:
-        """Put Pac-Man on a cell, standing still.
+        """Put Pac-Man on a cell, facing left, at the start of a life.
 
-        His direction and queued direction are kept, so he sets off
-        again in that direction on the next frame.
+        Left is both his direction and his queued direction, so he sets
+        off that way on the next frame if he can.
 
         Args:
             position: Pixel position of the cell.
         """
 
+        self.direction = 3
+        self.queued_direction = 3
+        self.pacman_idx = PACMAN_SPRITES[3]
         self.origin = position
         self.target = position
         self.move_timer = 0.0
@@ -196,6 +199,22 @@ def get_cheat_gates(
             (13, 0): get_coordinates((13, 13), points),
             (13, 13): get_coordinates((13, 0), points)
             }
+
+
+def pacman_spawn(maze: list[list[int]],
+                 points: dict[str, int]) -> tuple[int, int]:
+    """Return the pixel position where Pac-Man starts a life.
+
+    Args:
+        maze: Maze cells, as returned by `create_maze`.
+        points: Window dimensions, with "width" and "height" keys.
+
+    Returns:
+        The pixel position of the open cell nearest the middle of the
+        maze, from `rules.spawn_cell`.
+    """
+
+    return get_coordinates(spawn_cell(maze), points)
 
 
 def draw_cheat_gates(window: pygame.Surface, points: dict[str, int]) -> None:
@@ -707,8 +726,8 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
     hit = None
 
     if is_time_up(remaining):
+        # Running out of time costs one life, like being caught.
         state = 'time out'
-        config['lives'] = 1
     elif game.freeze_timer > 0:
         # Everything holds still for a moment after a ghost is eaten.
         game.freeze_timer -= elapsed

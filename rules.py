@@ -1283,3 +1283,40 @@ def crossed_paths(pacman_from: tuple[int, int], pacman_to: tuple[int, int],
     before = pacman_from[axis] - ghost_from[axis]
     now = pacman_at[axis] - ghost_at[axis]
     return before * now <= 0
+
+
+# Starting cell ------------------------------------------------------------
+
+def spawn_cell(walls: list[list[int]], columns: int = MAZE_COLUMNS,
+               rows: int = MAZE_ROWS) -> tuple[int, int]:
+    """Return the cell where Pac-Man starts each life.
+
+    It is the cell nearest the middle of the maze (column 13, row 6 on
+    the usual 28 by 14 maze) that isn't fully walled in. On a tie, the
+    first one found row by row wins.
+
+    Args:
+        walls: Maze cells, one list of wall masks per row (15 is a fully
+            closed cell).
+        columns: Maze width, in cells.
+        rows: Maze height, in cells.
+
+    Returns:
+        The cell, as (column, row). If every cell is closed, the middle
+        cell itself.
+    """
+
+    middle = (columns // 2 - 1, rows // 2 - 1)
+    best = middle
+    best_distance = -1
+    for row in range(rows):
+        for column in range(columns):
+            if walls[row][column] == 15:
+                continue
+            dx = column - middle[0]
+            dy = row - middle[1]
+            distance = dx * dx + dy * dy
+            if best_distance == -1 or distance < best_distance:
+                best = (column, row)
+                best_distance = distance
+    return best

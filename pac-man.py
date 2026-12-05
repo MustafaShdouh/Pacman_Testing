@@ -4,7 +4,8 @@ import os
 from configuration import Configuration
 from menu import create_menu, pause_game
 from game import (FIRST_MAZE_SEED, FPS, MAX_FRAME_TIME,
-                  GameState, create_maze, generate_pacgums, update_game)
+                  GameState, create_maze, generate_pacgums, pacman_spawn,
+                  update_game)
 from assets import GAME_IMAGES
 from time import time
 from ghost import Ghost, GhostType
@@ -88,11 +89,12 @@ def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
         elif state in ['collision', 'next level']:
 
             if state == 'collision':
-                start_time += 2
+                # Losing a life restarts the level timer. The 2 s added
+                # cover the pause before play resumes.
+                start_time = time() + 2
+                total_paused_time = 0
 
-            x, y = (points["width"] // 2) - 48, (points["height"] // 2) - 48
-            y = y - y % 48
-            game.place_pacman((x, y))
+            game.place_pacman(pacman_spawn(maze, points))
 
             if is_game_over(keys["lives"]):
 
@@ -116,10 +118,7 @@ def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
                 level, game.score, keys["lives"] = advance_level(
                     level, game.score, keys["lives"])
                 state = "game"
-                x, y = (points["width"] // 2 - 48,
-                        points["height"] // 2 - 48)
-                y = y - y % 48
-                game.place_pacman((x, y))
+                game.place_pacman(pacman_spawn(maze, points))
                 pacgums = generate_pacgums(maze, points)
                 game.level_pacgums = pacgums['total_pacgums']
                 total_paused_time = 0
@@ -148,9 +147,7 @@ def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
             ghosts = [Ghost(GhostType.INKY), Ghost(GhostType.CLYDE),
                       Ghost(GhostType.BLINKY), Ghost(GhostType.PINKY)]
 
-            x, y = (points["width"] // 2) - 48, (points["height"] // 2) - 48
-            y = y - y % 48
-            game.place_pacman((x, y))
+            game.place_pacman(pacman_spawn(maze, points))
             pacgums = generate_pacgums(maze, points)
             game.level_pacgums = pacgums['total_pacgums']
             total_paused_time = 0
