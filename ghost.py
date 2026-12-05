@@ -143,6 +143,20 @@ class Ghost:
 
         return self.mode == FRIGHTENED
 
+    def shift_timers(self, milliseconds: int) -> None:
+        """Push the ghost's running timers back, after a pause.
+
+        Args:
+            milliseconds: How long the game was paused.
+        """
+
+        if self.frightened_since:
+            self.frightened_since += milliseconds
+        if self.death_time:
+            self.death_time += milliseconds
+        if self.home_time:
+            self.home_time += milliseconds
+
     def set_speed(self, speed: float) -> None:
         """Change speed without jumping on screen.
 

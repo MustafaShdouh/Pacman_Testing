@@ -75,17 +75,22 @@ def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
     lives = keys["lives"]
     game_end = False
     level = 1
-    ghosts = []
+    ghosts: list[Ghost] = []
     cheat = False
     win_loss = 'Lost'
 
     while running:
         if state == "pause":
+            pause_ticks = pygame.time.get_ticks()
             state, running, idx, paused_time = pause_game(window,
                                                           running, idx, points,
                                                           pause_start,
                                                           game.score)
             total_paused_time += paused_time
+            # Frightened and eaten ghost timers don't run while paused.
+            paused_ms = pygame.time.get_ticks() - pause_ticks
+            for ghost in ghosts:
+                ghost.shift_timers(paused_ms)
         elif state in ['collision', 'next level']:
 
             if state == 'collision':
