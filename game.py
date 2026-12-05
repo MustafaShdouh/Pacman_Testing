@@ -16,7 +16,7 @@ from typing import Any
 from time import time
 from ghost import Ghost
 from random import randint
-from rules import (ATE_SUPER, CELL_SIZE, EAT_GHOST, GHOST_RESPAWN_DELAY_MS,
+from rules import (ATE_SUPER, CELL_SIZE, EATEN_HOME_WAIT_MS, EAT_GHOST,
                    LOSE_LIFE, SCATTER, advance_step, advance_wave, auto_move,
                    consume_pacgum, frightened_duration_ms, get_next_cell,
                    get_open_sides, get_remaining_time, ghost_base_speed,
@@ -531,7 +531,7 @@ def move_ghosts(game: GameState, ghosts: list[Ghost], maze: list[list[int]],
                 ghost.switch_wave(game.wave_mode)
 
     for ghost in ghosts:
-        ghost.update_mode(now, frightened_ms, GHOST_RESPAWN_DELAY_MS,
+        ghost.update_mode(now, frightened_ms, EATEN_HOME_WAIT_MS,
                           game.wave_mode)
         target = ghost.target(pacman, game.direction, moving, blinky)
         ghost.step(elapsed, target, pacman, maze, ghosts)

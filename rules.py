@@ -700,6 +700,13 @@ GHOST_SPEED_RATIOS = (0.75, 0.85, 0.95)
 # Frightened ghosts move at this share of their normal speed.
 FRIGHTENED_SPEED_RATIO = 0.65
 
+# Eaten ghosts go back home as eyes at twice their normal speed, wait
+# there this long and come back to life. If the eyes take longer than
+# EYES_TIMEOUT_MS to get home, they are put there directly.
+EYES_SPEED_RATIO = 2.0
+EATEN_HOME_WAIT_MS = 3000
+EYES_TIMEOUT_MS = 25000
+
 # Frightened mode lasts 6.5 s on level 1, 0.25 s less each level after,
 # and never less than 4 s. Ghosts flash for the last 2 s.
 FRIGHTENED_MS_LEVEL_1 = 6500

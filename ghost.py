@@ -9,12 +9,12 @@ import pygame
 from enum import Enum
 from random import choice
 from assets import GAME_IMAGES
-from rules import (CELL_SIZE, CHASE, FRIGHTENED_SPEED_RATIO, SCATTER,
-                   advance_step, blinky_target, cheapest_move, closest_move,
-                   clyde_target, corridor_distances, free_moves, ghost_moves,
-                   inky_target, is_flashing, is_respawn_due, is_super_active,
-                   pinky_target, rescale_timer, safest_moves, scatter_target,
-                   step_position)
+from rules import (CELL_SIZE, CHASE, EYES_SPEED_RATIO, EYES_TIMEOUT_MS,
+                   FRIGHTENED_SPEED_RATIO, SCATTER, advance_step,
+                   blinky_target, cheapest_move, closest_move, clyde_target,
+                   corridor_distances, free_moves, ghost_moves, inky_target,
+                   is_flashing, is_respawn_due, is_super_active, pinky_target,
+                   rescale_timer, safest_moves, scatter_target, step_position)
 
 
 # Ghost modes, besides `SCATTER` and `CHASE` from rules.py.
@@ -26,6 +26,13 @@ DIRECTION_NAMES = ("up", "right", "down", "left")
 
 # Milliseconds each flash lasts while frightened mode is running out.
 FLASH_MS = 200
+
+# Opacity (0 to 255) of an eaten ghost on its way home. There is no eyes
+# sprite, so a faded ghost stands in for one.
+EYES_ALPHA = 90
+
+# Faded copies of the ghost sprites, made the first time they are needed.
+_faded_images: dict[str, pygame.Surface] = dict()
 
 
 class GhostType(Enum):
@@ -62,6 +69,7 @@ class Ghost:
         mode: `SCATTER`, `CHASE`, `FRIGHTENED` or `DEAD`.
         frightened_since: Tick time the ghost became frightened, or 0.0.
         death_time: Tick time the ghost was eaten, or 0.0 if alive.
+        home_time: Tick time an eaten ghost got back home, or 0.0.
     """
 
     maze_points: dict[str, int] = dict()
@@ -95,6 +103,7 @@ class Ghost:
         self.mode: str = SCATTER
         self.frightened_since: float = 0.0
         self.death_time: float = 0.0
+        self.home_time: float = 0.0
 
     @staticmethod
     def cell_to_pixels(cell: tuple[int, int]) -> tuple[int, int]:
@@ -173,17 +182,30 @@ class Ghost:
     def eat(self, now: int) -> None:
         """Mark the ghost as eaten by Pac-Man.
 
+        Its eyes then head back home along the shortest corridor, at
+        twice its normal speed.
+
         Args:
             now: Current tick time, in milliseconds.
         """
 
         self.mode = DEAD
         self.death_time = now
+        self.home_time = 0.0
         self.frightened_since = 0.0
+        self.set_speed(self.base_speed * EYES_SPEED_RATIO)
+
+    def send_home(self, now: int) -> None:
+        """Put an eaten ghost straight on its home cell.
+
+        Args:
+            now: Current tick time, in milliseconds.
+        """
+
         self.origin = self.home
         self.cell = self.home
         self.move_timer = 0.0
-        self.speed = self.base_speed
+        self.home_time = now
 
     def revive(self, wave_mode: str) -> None:
         """Bring an eaten ghost back to life on its home cell.
@@ -194,6 +216,7 @@ class Ghost:
 
         self.mode = wave_mode
         self.death_time = 0.0
+        self.home_time = 0.0
         self.frightened_since = 0.0
         self.speed = self.base_speed
         self.origin = self.cell
@@ -203,12 +226,13 @@ class Ghost:
                     wave_mode: str) -> None:
         """End frightened mode or revive the ghost when their time is up.
 
-        Either way the ghost rejoins the current wave.
+        An eaten ghost comes back once it has been home for
+        `respawn_ms`. Either way the ghost rejoins the current wave.
 
         Args:
             now: Current tick time, in milliseconds.
             frightened_ms: How long frightened mode lasts.
-            respawn_ms: How long an eaten ghost stays out (R18).
+            respawn_ms: How long an eaten ghost waits at home (R18).
             wave_mode: The current wave, `SCATTER` or `CHASE`.
         """
 
@@ -217,9 +241,14 @@ class Ghost:
             self.mode = wave_mode
             self.frightened_since = 0.0
             self.set_speed(self.base_speed)
-        elif self.mode == DEAD and is_respawn_due(self.death_time, now,
-                                                  respawn_ms):
-            self.revive(wave_mode)
+        elif self.mode == DEAD:
+            if not self.home_time:
+                if self.cell == self.home and self.origin == self.home:
+                    self.home_time = now
+                elif is_respawn_due(self.death_time, now, EYES_TIMEOUT_MS):
+                    self.send_home(now)
+            elif is_respawn_due(self.home_time, now, respawn_ms):
+                self.revive(wave_mode)
 
     def switch_wave(self, wave_mode: str) -> None:
         """Join a new scatter or chase wave, turning around.
@@ -268,7 +297,8 @@ class Ghost:
              others: list['Ghost']) -> None:
         """Move the ghost for one frame.
 
-        When it reaches a cell it picks the next one right away: a
+        When it reaches a cell it picks the next one right away: eaten
+        eyes take the shortest corridor home, a
         frightened ghost runs as far from Pac-Man as it can, two ghosts
         on the same cell split up, a scattering ghost heads straight for
         its target, and a chasing one takes the shortest corridor to it.
@@ -282,7 +312,7 @@ class Ghost:
             others: All the ghosts. The ghost itself is skipped.
         """
 
-        if self.speed <= 0 or self.mode == DEAD:
+        if self.speed <= 0 or (self.mode == DEAD and self.home_time):
             return
         self.move_timer, arrived = advance_step(self.move_timer, elapsed,
                                                 1 / self.speed)
@@ -290,6 +320,17 @@ class Ghost:
             return
 
         self.origin = self.cell
+        if self.mode == DEAD:
+            if self.cell == self.home:
+                self.move_timer = 0.0
+                return
+            moves = ghost_moves(self.cell, self.direction, walls, True)
+            best = cheapest_move(moves, corridor_distances(walls, self.home))
+            if best is None:
+                self.move_timer = 0.0
+                return
+            self.direction, self.cell = best
+            return
         moves = ghost_moves(self.cell, self.direction, walls,
                             self.mode == FRIGHTENED)
         if not moves:
@@ -325,7 +366,7 @@ class Ghost:
 
     def draw(self, window: pygame.Surface, now: int,
              frightened_ms: int) -> None:
-        """Draw the ghost. An eaten ghost is not drawn.
+        """Draw the ghost. An eaten ghost is drawn faded.
 
         Args:
             window: The pygame surface to draw on.
@@ -334,9 +375,14 @@ class Ghost:
                 the ghost when it is about to end.
         """
 
-        if self.mode == DEAD:
-            return
         image = f"{self.name}_{DIRECTION_NAMES[self.direction]}"
+        if self.mode == DEAD:
+            if image not in _faded_images:
+                faded = GAME_IMAGES[image].copy()
+                faded.set_alpha(EYES_ALPHA)
+                _faded_images[image] = faded
+            window.blit(_faded_images[image], self.position)
+            return
         if self.mode == FRIGHTENED:
             flashing = is_flashing(now, self.frightened_since, frightened_ms)
             if not flashing or (now // FLASH_MS) % 2 == 0:
