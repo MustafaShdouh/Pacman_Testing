@@ -1049,3 +1049,107 @@ def free_moves(moves: list[tuple[int, tuple[int, int]]],
     if free:
         return free
     return moves
+
+
+# Scatter and chase waves (ghosts) -----------------------------------------
+
+SCATTER = "scatter"
+CHASE = "chase"
+
+
+def wave_schedule(level: int) -> list[tuple[str, float]]:
+    """Return the scatter and chase waves of a level.
+
+    Ghosts take turns scattering to their corners and chasing Pac-Man.
+    The last chase wave never ends.
+
+    Args:
+        level: Current level, from 1.
+
+    Returns:
+        A list of (mode, seconds) pairs, in order.
+    """
+
+    if level <= 1:
+        return [(SCATTER, 7.0), (CHASE, 20.0), (SCATTER, 7.0),
+                (CHASE, 20.0), (SCATTER, 5.0), (CHASE, 20.0),
+                (SCATTER, 5.0), (CHASE, float('inf'))]
+    if level <= 4:
+        return [(SCATTER, 7.0), (CHASE, 20.0), (SCATTER, 7.0),
+                (CHASE, 20.0), (SCATTER, 5.0), (CHASE, 1033.0),
+                (SCATTER, 1.0 / 60.0), (CHASE, float('inf'))]
+    return [(SCATTER, 5.0), (CHASE, 20.0), (SCATTER, 5.0),
+            (CHASE, 20.0), (SCATTER, 5.0), (CHASE, 1037.0),
+            (SCATTER, 1.0 / 60.0), (CHASE, float('inf'))]
+
+
+def advance_wave(index: int, timer: float, elapsed: float,
+                 schedule: list[tuple[str, float]]) -> tuple[int, float,
+                                                             bool]:
+    """Advance the scatter and chase wave timer.
+
+    Args:
+        index: Index of the current wave in `schedule`.
+        timer: Seconds spent in the current wave.
+        elapsed: Seconds since the last frame.
+        schedule: The level's waves, from `wave_schedule`.
+
+    Returns:
+        A tuple of (index, timer, switched). `switched` is True when a
+        new wave started this frame. Past the last wave nothing changes.
+    """
+
+    if index >= len(schedule):
+        return index, timer, False
+    timer += elapsed
+    if timer >= schedule[index][1]:
+        return index + 1, timer - schedule[index][1], True
+    return index, timer, False
+
+
+def scatter_target(home: tuple[int, int], columns: int = MAZE_COLUMNS,
+                   rows: int = MAZE_ROWS) -> tuple[int, int]:
+    """Return a ghost's scatter target, just outside its own corner.
+
+    Aiming past the corner makes the ghost circle the walls around it.
+
+    Args:
+        home: The ghost's home cell.
+        columns: Maze width, in cells.
+        rows: Maze height, in cells.
+
+    Returns:
+        A cell 3 cells outside the maze, beyond the corner nearest home.
+    """
+
+    column = -3 if home[0] <= (columns - 1) // 2 else columns + 2
+    row = -3 if home[1] <= (rows - 1) // 2 else rows + 2
+    return column, row
+
+
+def closest_move(moves: list[tuple[int, tuple[int, int]]],
+                 target: tuple[int, int]) -> (
+        tuple[int, tuple[int, int]] | None):
+    """Pick the move that ends closest to a target in a straight line.
+
+    Used while scattering, where the target is outside the maze.
+
+    Args:
+        moves: Possible moves, from `ghost_moves`.
+        target: The target cell.
+
+    Returns:
+        The move with the smallest squared distance to the target (the
+        first one on a tie), or None if there are no moves.
+    """
+
+    best = None
+    best_distance = -1
+    for move in moves:
+        dx = target[0] - move[1][0]
+        dy = target[1] - move[1][1]
+        distance = dx * dx + dy * dy
+        if best is None or distance < best_distance:
+            best = move
+            best_distance = distance
+    return best

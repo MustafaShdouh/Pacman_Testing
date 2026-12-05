@@ -9,15 +9,15 @@ import pygame
 from enum import Enum
 from random import choice
 from assets import GAME_IMAGES
-from rules import (CELL_SIZE, FRIGHTENED_SPEED_RATIO, advance_step,
-                   blinky_target, cheapest_move, clyde_target,
-                   corridor_distances, free_moves, ghost_moves, inky_target,
-                   is_flashing, is_respawn_due, is_super_active,
-                   pinky_target, rescale_timer, safest_moves, step_position)
+from rules import (CELL_SIZE, CHASE, FRIGHTENED_SPEED_RATIO, SCATTER,
+                   advance_step, blinky_target, cheapest_move, closest_move,
+                   clyde_target, corridor_distances, free_moves, ghost_moves,
+                   inky_target, is_flashing, is_respawn_due, is_super_active,
+                   pinky_target, rescale_timer, safest_moves, scatter_target,
+                   step_position)
 
 
-# Ghost modes.
-CHASE = "chase"
+# Ghost modes, besides `SCATTER` and `CHASE` from rules.py.
 FRIGHTENED = "frightened"
 DEAD = "dead"
 
@@ -59,7 +59,7 @@ class Ghost:
         base_speed: Normal speed on this level, in cells per second.
         speed: Current speed, in cells per second.
         direction: Direction of travel (0 up, 1 right, 2 down, 3 left).
-        mode: `CHASE`, `FRIGHTENED` or `DEAD`.
+        mode: `SCATTER`, `CHASE`, `FRIGHTENED` or `DEAD`.
         frightened_since: Tick time the ghost became frightened, or 0.0.
         death_time: Tick time the ghost was eaten, or 0.0 if alive.
     """
@@ -80,7 +80,7 @@ class Ghost:
         self.reset(0.0)
 
     def reset(self, base_speed: float) -> None:
-        """Put the ghost back on its home cell, alive and in chase mode.
+        """Put the ghost back on its home cell, alive and scattering.
 
         Args:
             base_speed: Normal speed on this level, in cells per second.
@@ -92,7 +92,7 @@ class Ghost:
         self.base_speed = base_speed
         self.speed: float = base_speed
         self.direction: int = 3
-        self.mode: str = CHASE
+        self.mode: str = SCATTER
         self.frightened_since: float = 0.0
         self.death_time: float = 0.0
 
@@ -185,39 +185,62 @@ class Ghost:
         self.move_timer = 0.0
         self.speed = self.base_speed
 
-    def revive(self) -> None:
-        """Bring an eaten ghost back to life on its home cell."""
+    def revive(self, wave_mode: str) -> None:
+        """Bring an eaten ghost back to life on its home cell.
 
-        self.mode = CHASE
+        Args:
+            wave_mode: The current wave, `SCATTER` or `CHASE`.
+        """
+
+        self.mode = wave_mode
         self.death_time = 0.0
         self.frightened_since = 0.0
         self.speed = self.base_speed
         self.origin = self.cell
         self.move_timer = 0.0
 
-    def update_mode(self, now: int, frightened_ms: int,
-                    respawn_ms: int) -> None:
+    def update_mode(self, now: int, frightened_ms: int, respawn_ms: int,
+                    wave_mode: str) -> None:
         """End frightened mode or revive the ghost when their time is up.
+
+        Either way the ghost rejoins the current wave.
 
         Args:
             now: Current tick time, in milliseconds.
             frightened_ms: How long frightened mode lasts.
             respawn_ms: How long an eaten ghost stays out (R18).
+            wave_mode: The current wave, `SCATTER` or `CHASE`.
         """
 
         if self.mode == FRIGHTENED and not is_super_active(
                 now, self.frightened_since, frightened_ms):
-            self.mode = CHASE
+            self.mode = wave_mode
             self.frightened_since = 0.0
             self.set_speed(self.base_speed)
         elif self.mode == DEAD and is_respawn_due(self.death_time, now,
                                                   respawn_ms):
-            self.revive()
+            self.revive(wave_mode)
 
-    def chase_target(self, pacman: tuple[int, int], pacman_direction: int,
-                     pacman_moving: bool,
-                     blinky: tuple[int, int]) -> tuple[int, int]:
-        """Return the cell this ghost aims for while chasing.
+    def switch_wave(self, wave_mode: str) -> None:
+        """Join a new scatter or chase wave, turning around.
+
+        Frightened and eaten ghosts are not affected.
+
+        Args:
+            wave_mode: The new wave, `SCATTER` or `CHASE`.
+        """
+
+        if self.mode in (SCATTER, CHASE):
+            self.mode = wave_mode
+            self.reverse()
+
+    def target(self, pacman: tuple[int, int], pacman_direction: int,
+               pacman_moving: bool,
+               blinky: tuple[int, int]) -> tuple[int, int]:
+        """Return the cell this ghost aims for.
+
+        While scattering it aims past its own corner, and while chasing
+        each ghost has its own target.
 
         Args:
             pacman: Pac-Man's cell.
@@ -229,6 +252,8 @@ class Ghost:
             The target cell.
         """
 
+        if self.mode == SCATTER:
+            return scatter_target(self.home)
         if self.name == "pinky":
             return pinky_target(pacman, pacman_direction)
         if self.name == "inky":
@@ -245,9 +270,9 @@ class Ghost:
 
         When it reaches a cell it picks the next one right away: a
         frightened ghost runs as far from Pac-Man as it can, two ghosts
-        on the same cell split up, and otherwise it takes the shortest
-        corridor towards its target. Ghosts don't turn back unless
-        frightened or stuck in a dead end.
+        on the same cell split up, a scattering ghost heads straight for
+        its target, and a chasing one takes the shortest corridor to it.
+        Ghosts don't turn back unless frightened or stuck in a dead end.
 
         Args:
             elapsed: Seconds since the last frame.
@@ -289,6 +314,9 @@ class Ghost:
                 moves, corridor_distances(walls, pacman)))
         elif overlapping and len(moves) > 1:
             move = choice(free_moves(moves, occupied))
+        elif self.mode == SCATTER:
+            best = closest_move(moves, target)
+            move = best if best is not None else moves[0]
         else:
             best = cheapest_move(moves, corridor_distances(walls, target))
             move = best if best is not None else moves[0]

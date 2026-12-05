@@ -17,13 +17,13 @@ from time import time
 from ghost import Ghost
 from random import randint
 from rules import (ATE_SUPER, CELL_SIZE, EAT_GHOST, GHOST_RESPAWN_DELAY_MS,
-                   LOSE_LIFE, advance_step, auto_move, consume_pacgum,
-                   get_next_cell, get_open_sides, get_remaining_time,
-                   frightened_duration_ms, ghost_base_speed,
+                   LOSE_LIFE, SCATTER, advance_step, advance_wave, auto_move,
+                   consume_pacgum, frightened_duration_ms, get_next_cell,
+                   get_open_sides, get_remaining_time, ghost_base_speed,
                    ghost_collision_outcome, is_game_over, is_inside_maze,
-                   is_level_complete, is_past_halfway, is_reverse,
-                   is_time_up, is_victory, move,
-                   reverse_step, step_position, turn)
+                   is_level_complete, is_past_halfway, is_reverse, is_time_up,
+                   is_victory, move, reverse_step, step_position, turn,
+                   wave_schedule)
 
 
 # Frame rate of the main loop.
@@ -82,6 +82,10 @@ class GameState:
             `target`.
         ate_this_step: Whether the pacgum of `target` was already
             handled during the current step.
+        wave_index: Index of the current scatter or chase wave, from
+            `rules.wave_schedule`.
+        wave_timer: Seconds spent in the current wave.
+        wave_mode: The current wave, `SCATTER` or `CHASE`.
     """
 
     score: int = 0
@@ -95,6 +99,9 @@ class GameState:
     target: tuple[int, int] = (0, 0)
     move_timer: float = 0.0
     ate_this_step: bool = False
+    wave_index: int = 0
+    wave_timer: float = 0.0
+    wave_mode: str = SCATTER
 
     def place_pacman(self, position: tuple[int, int]) -> None:
         """Put Pac-Man on a cell, standing still.
@@ -493,10 +500,11 @@ def move_pacman(game: GameState, available: list[list[int]], width: int,
 def move_ghosts(game: GameState, ghosts: list[Ghost], maze: list[list[int]],
                 width: int, maze_top: int, elapsed: float, now: int,
                 level: int) -> None:
-    """Update every ghost's mode and move it for one frame.
+    """Run the scatter and chase waves, and move every ghost one frame.
 
     Args:
-        game: State kept across frames, read for Pac-Man's position.
+        game: State kept across frames. Read for Pac-Man's position, and
+            its wave index, timer and mode are updated in place.
         ghosts: The four ghosts, updated in place.
         maze: Maze cells, as returned by `create_maze`.
         width: Horizontal pixel offset of the maze's top-left corner.
@@ -512,9 +520,20 @@ def move_ghosts(game: GameState, ghosts: list[Ghost], maze: list[list[int]],
                   pacman)
     frightened_ms = frightened_duration_ms(level)
 
+    # The waves are on hold while any ghost is frightened.
+    if not any(ghost.is_frightened for ghost in ghosts):
+        schedule = wave_schedule(level)
+        game.wave_index, game.wave_timer, switched = advance_wave(
+            game.wave_index, game.wave_timer, elapsed, schedule)
+        if switched and game.wave_index < len(schedule):
+            game.wave_mode = schedule[game.wave_index][0]
+            for ghost in ghosts:
+                ghost.switch_wave(game.wave_mode)
+
     for ghost in ghosts:
-        ghost.update_mode(now, frightened_ms, GHOST_RESPAWN_DELAY_MS)
-        target = ghost.chase_target(pacman, game.direction, moving, blinky)
+        ghost.update_mode(now, frightened_ms, GHOST_RESPAWN_DELAY_MS,
+                          game.wave_mode)
+        target = ghost.target(pacman, game.direction, moving, blinky)
         ghost.step(elapsed, target, pacman, maze, ghosts)
 
 
@@ -567,6 +586,7 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
         base_speed = ghost_base_speed(level, PACMAN_CELLS_PER_SECOND)
         for ghost in ghosts:
             ghost.reset(base_speed)
+        game.wave_index, game.wave_timer, game.wave_mode = 0, 0.0, SCATTER
         converted = True
 
     height = ((points["height"] - (14 * 48)) // 2)
