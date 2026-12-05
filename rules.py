@@ -501,6 +501,25 @@ def reverse_step(origin: tuple[int, int], target: tuple[int, int],
     return target, origin, remaining
 
 
+def is_past_halfway(timer: float, step_time: float) -> bool:
+    """Check whether a cell-to-cell step is at least half done.
+
+    Pac-Man eats the pacgum of the cell he is heading to at this point,
+    when his mouth reaches it.
+
+    Args:
+        timer: Seconds already spent on the step.
+        step_time: Seconds it takes to cross one cell.
+
+    Returns:
+        True if `timer` is at least half of `step_time`.
+    """
+
+    if timer * 2 >= step_time:
+        return True
+    return False
+
+
 def step_position(origin: tuple[int, int], target: tuple[int, int],
                   timer: float, step_time: float,
                   cell_size: int = CELL_SIZE) -> tuple[int, int]:

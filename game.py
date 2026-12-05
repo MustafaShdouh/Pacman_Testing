@@ -20,9 +20,9 @@ from rules import (ATE_SUPER, CELL_SIZE, EAT_GHOST, GHOST_RESPAWN_DELAY_MS,
                    LOSE_LIFE, advance_step, auto_move, consume_pacgum,
                    get_next_cell, get_open_sides, get_remaining_time,
                    ghost_collision_outcome, is_game_over, is_inside_maze,
-                   is_level_complete, is_reverse, is_super_active,
-                   is_time_up, is_victory, move, reverse_step,
-                   step_position, turn)
+                   is_level_complete, is_past_halfway, is_reverse,
+                   is_super_active, is_time_up, is_victory, move,
+                   reverse_step, step_position, turn)
 
 
 # Frame rate of the main loop.
@@ -86,6 +86,8 @@ class GameState:
             `origin` when he is standing still on a cell.
         move_timer: Seconds spent so far on the step from `origin` to
             `target`.
+        ate_this_step: Whether the pacgum of `target` was already
+            handled during the current step.
     """
 
     score: int = 0
@@ -98,6 +100,7 @@ class GameState:
     origin: tuple[int, int] = (0, 0)
     target: tuple[int, int] = (0, 0)
     move_timer: float = 0.0
+    ate_this_step: bool = False
 
     def place_pacman(self, position: tuple[int, int]) -> None:
         """Put Pac-Man on a cell, standing still.
@@ -112,6 +115,7 @@ class GameState:
         self.origin = position
         self.target = position
         self.move_timer = 0.0
+        self.ate_this_step = False
 
     @property
     def position(self) -> tuple[int, int]:
@@ -409,6 +413,7 @@ def press_direction(game: GameState, requested: int) -> None:
         game.origin, game.target, game.move_timer = reverse_step(
             game.origin, game.target, game.move_timer, PACMAN_STEP_TIME)
         game.direction = requested
+        game.ate_this_step = True
 
 
 def leave_cell(game: GameState, available: list[list[int]], width: int,
@@ -459,27 +464,36 @@ def move_pacman(game: GameState, available: list[list[int]], width: int,
             when cheat mode is off.
 
     Returns:
-        The pixel position of the cell Pac-Man stood on or arrived at
-        this frame, before any teleport, or None if he was between
-        cells the whole frame.
+        The pixel position of the cell whose pacgum Pac-Man reaches this
+        frame, or None. He eats a cell's pacgum once he is halfway into
+        it, when his mouth touches it, and also eats the cell he is
+        standing still on.
     """
 
-    reached = None
+    eat_at = None
     if game.origin == game.target:
-        reached = game.target
+        eat_at = game.target
         leave_cell(game, available, width, maze_top)
         if game.origin == game.target:
-            return reached
+            return eat_at
+        game.ate_this_step = False
 
     game.move_timer, arrived = advance_step(game.move_timer, elapsed,
                                             PACMAN_STEP_TIME)
     if arrived:
-        reached = game.target
-        gate = Ghost.get_indices(reached, width, maze_top)
+        if not game.ate_this_step:
+            eat_at = game.target
+        gate = Ghost.get_indices(game.target, width, maze_top)
         if gate in gates:
             game.target = gates[gate]
         leave_cell(game, available, width, maze_top)
-    return reached
+        game.ate_this_step = game.origin == game.target
+
+    if (not game.ate_this_step
+            and is_past_halfway(game.move_timer, PACMAN_STEP_TIME)):
+        eat_at = game.target
+        game.ate_this_step = True
+    return eat_at
 
 
 def update_game(window: pygame.Surface, maze: list[list[int]],
@@ -558,10 +572,10 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
             pause_start_time = time()
 
     gates = get_cheat_gates(points) if cheat else {}
-    reached = move_pacman(game, available, width, maze_top, elapsed, gates)
+    eat_at = move_pacman(game, available, width, maze_top, elapsed, gates)
 
-    if reached is not None:
-        game.score, eaten = consume_pacgum(pacgums, reached, game.score,
+    if eat_at is not None:
+        game.score, eaten = consume_pacgum(pacgums, eat_at, game.score,
                                            config)
         if eaten == ATE_SUPER:
             game.super_start_time = pygame.time.get_ticks()
