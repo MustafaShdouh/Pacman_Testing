@@ -3,7 +3,7 @@ import sys
 import os
 from configuration import Configuration
 from menu import create_menu, pause_game
-from game import (FIRST_MAZE_SEED, FPS, GHOST_SPEED, MAX_FRAME_TIME,
+from game import (FIRST_MAZE_SEED, FPS, MAX_FRAME_TIME,
                   GameState, create_maze, generate_pacgums, update_game)
 from assets import GAME_IMAGES
 from time import time
@@ -65,7 +65,7 @@ def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
     state = "main"
     idx = 0
     elapsed = 1 / FPS
-    maze, maze_obj = create_maze(FIRST_MAZE_SEED)
+    maze, _ = create_maze(FIRST_MAZE_SEED)
     start_time = 0.0
     total_paused_time = 0
     points: dict[str, int] = dict()
@@ -74,8 +74,6 @@ def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
     lives = keys["lives"]
     game_end = False
     level = 1
-    Ghost.maze_object = maze_obj
-    Ghost.ghost_speed = GHOST_SPEED
     ghosts = []
     cheat = False
     win_loss = 'Lost'
@@ -114,7 +112,7 @@ def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
         if state == "next level":
 
             if not is_victory(level, MAX_LEVEL):
-                maze, maze_obj = create_maze(0)
+                maze, _ = create_maze(0)
                 level, game.score, keys["lives"] = advance_level(
                     level, game.score, keys["lives"])
                 state = "game"
@@ -126,7 +124,6 @@ def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
                 total_paused_time = 0
                 start_time = time()
                 converted = False
-                Ghost.maze_object = maze_obj
             else:
                 state = "input"
                 win_loss = "Won"
@@ -147,10 +144,8 @@ def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
 
             # Put them here so points is initialized
             Ghost.maze_points = points
-            ghosts = [Ghost(GhostType.INKY, False,),
-                      Ghost(GhostType.CLYDE, False),
-                      Ghost(GhostType.BLINKY, False),
-                      Ghost(GhostType.PINKY, False)]
+            ghosts = [Ghost(GhostType.INKY), Ghost(GhostType.CLYDE),
+                      Ghost(GhostType.BLINKY), Ghost(GhostType.PINKY)]
 
             x, y = (points["width"] // 2) - 48, (points["height"] // 2) - 48
             y = y - y % 48

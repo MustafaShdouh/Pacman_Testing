@@ -685,3 +685,367 @@ def resolve_config_value(key: str, config: dict[str, Any],
     if value <= 0:
         return default, f'{key} value is too low, using default'
     return value, None
+
+
+# Ghosts ------------------------------------------------------------------
+#
+# Ghosts move from cell to cell like Pac-Man, on a timer. Cells are
+# (column, row) pairs and directions use the same numbers as Pac-Man's.
+# A move is a (direction, cell) pair.
+
+# Ghost speed as a share of Pac-Man's speed, by level: level 1, levels
+# 2 to 4, and level 5 on.
+GHOST_SPEED_RATIOS = (0.75, 0.85, 0.95)
+
+# Frightened ghosts move at this share of their normal speed.
+FRIGHTENED_SPEED_RATIO = 0.65
+
+# Frightened mode lasts 6.5 s on level 1, 0.25 s less each level after,
+# and never less than 4 s. Ghosts flash for the last 2 s.
+FRIGHTENED_MS_LEVEL_1 = 6500
+FRIGHTENED_MS_STEP = 250
+FRIGHTENED_MS_MIN = 4000
+FLASH_WARNING_MS = 2000
+
+
+def ghost_base_speed(level: int, pacman_speed: float) -> float:
+    """Return a ghost's normal speed on a level.
+
+    Args:
+        level: Current level, from 1.
+        pacman_speed: Pac-Man's speed, in cells per second.
+
+    Returns:
+        The ghost speed, in cells per second: 75% of Pac-Man's on level
+        1, 85% on levels 2 to 4, and 95% from level 5.
+    """
+
+    if level <= 1:
+        return pacman_speed * GHOST_SPEED_RATIOS[0]
+    if level <= 4:
+        return pacman_speed * GHOST_SPEED_RATIOS[1]
+    return pacman_speed * GHOST_SPEED_RATIOS[2]
+
+
+def frightened_duration_ms(level: int) -> int:
+    """Return how long ghosts stay frightened after a super pacgum.
+
+    Args:
+        level: Current level, from 1.
+
+    Returns:
+        The duration in milliseconds: 6500 on level 1, 250 less for each
+        level after it, and never below 4000.
+    """
+
+    duration = FRIGHTENED_MS_LEVEL_1 - (level - 1) * FRIGHTENED_MS_STEP
+    if duration < FRIGHTENED_MS_MIN:
+        return FRIGHTENED_MS_MIN
+    return duration
+
+
+def is_flashing(now: int, since: float, duration: int,
+                warning: int = FLASH_WARNING_MS) -> bool:
+    """Check whether a frightened ghost is in its last warning seconds.
+
+    Args:
+        now: Current tick time, in milliseconds.
+        since: Tick time the ghost became frightened, or 0 if it isn't.
+        duration: How long frightened mode lasts, in milliseconds.
+        warning: Length of the warning period, in milliseconds.
+
+    Returns:
+        True if the ghost is frightened and at most `warning`
+        milliseconds of it are left.
+    """
+
+    if not since:
+        return False
+    left = duration - (now - since)
+    if left < 0 or left > warning:
+        return False
+    return True
+
+
+def rescale_timer(timer: float, old_speed: float,
+                  new_speed: float) -> float:
+    """Keep a step's progress when the speed changes.
+
+    Without this, a ghost that slows down part way through a cell
+    would jump backwards on screen.
+
+    Args:
+        timer: Seconds already spent on the step at the old speed.
+        old_speed: Old speed, in cells per second.
+        new_speed: New speed, in cells per second.
+
+    Returns:
+        The timer that gives the same progress at the new speed. It is
+        unchanged if either speed is 0 or less.
+    """
+
+    if old_speed <= 0 or new_speed <= 0:
+        return timer
+    progress = timer * old_speed
+    if progress < 0:
+        progress = 0.0
+    if progress > 1:
+        progress = 1.0
+    return progress / new_speed
+
+
+def blinky_target(pacman: tuple[int, int]) -> tuple[int, int]:
+    """Return Blinky's chase target: Pac-Man's own cell.
+
+    Args:
+        pacman: Pac-Man's cell.
+
+    Returns:
+        The target cell.
+    """
+
+    return pacman
+
+
+def pinky_target(pacman: tuple[int, int],
+                 direction: int) -> tuple[int, int]:
+    """Return Pinky's chase target: 4 cells ahead of Pac-Man.
+
+    When Pac-Man faces up, the target is also 4 cells to the left, like
+    the overflow bug of the arcade original.
+
+    Args:
+        pacman: Pac-Man's cell.
+        direction: Pac-Man's direction (0 to 3), or -1 if stopped.
+
+    Returns:
+        The target cell. It can be outside the maze.
+    """
+
+    column, row = pacman
+    if direction == 0:
+        return column - 4, row - 4
+    if direction == 1:
+        return column + 4, row
+    if direction == 2:
+        return column, row + 4
+    if direction == 3:
+        return column - 4, row
+    return column, row
+
+
+def inky_target(pacman: tuple[int, int], direction: int, moving: bool,
+                inky: tuple[int, int], blinky: tuple[int, int],
+                columns: int = MAZE_COLUMNS,
+                rows: int = MAZE_ROWS) -> tuple[int, int]:
+    """Return Inky's chase target, which closes a pincer with Blinky.
+
+    Within 4 cells (counted along rows and columns) of Pac-Man, Inky goes
+    straight for him. Otherwise he takes a pivot 2 cells ahead of
+    Pac-Man (also 2 to the left when facing up), adds the vector from
+    Blinky to that pivot, limited to 3 cells on each axis, and keeps the
+    result inside the maze.
+
+    Args:
+        pacman: Pac-Man's cell.
+        direction: Pac-Man's direction (0 to 3), or -1 if stopped.
+        moving: Whether Pac-Man is moving.
+        inky: Inky's cell.
+        blinky: Blinky's cell.
+        columns: Maze width, in cells.
+        rows: Maze height, in cells.
+
+    Returns:
+        The target cell, inside the maze.
+    """
+
+    column, row = pacman
+    if abs(inky[0] - column) + abs(inky[1] - row) <= 4:
+        return pacman
+
+    if moving:
+        if direction == 0:
+            column, row = column - 2, row - 2
+        elif direction == 1:
+            column += 2
+        elif direction == 2:
+            row += 2
+        elif direction == 3:
+            column -= 2
+
+    shift_x = max(-3, min(3, column - blinky[0]))
+    shift_y = max(-3, min(3, row - blinky[1]))
+    target_x = max(0, min(columns - 1, column + shift_x))
+    target_y = max(0, min(rows - 1, row + shift_y))
+    return target_x, target_y
+
+
+def clyde_target(pacman: tuple[int, int], clyde: tuple[int, int],
+                 rows: int = MAZE_ROWS) -> tuple[int, int]:
+    """Return Clyde's chase target.
+
+    Far from Pac-Man (8 cells or more in a straight line), Clyde chases
+    him like Blinky. Closer than that, he loses his nerve and heads for
+    the bottom-left corner.
+
+    Args:
+        pacman: Pac-Man's cell.
+        clyde: Clyde's cell.
+        rows: Maze height, in cells.
+
+    Returns:
+        The target cell.
+    """
+
+    dx = pacman[0] - clyde[0]
+    dy = pacman[1] - clyde[1]
+    if dx * dx + dy * dy < 64:
+        return 0, rows - 1
+    return pacman
+
+
+def ghost_moves(cell: tuple[int, int], direction: int,
+                walls: list[list[int]], allow_reverse: bool,
+                columns: int = MAZE_COLUMNS,
+                rows: int = MAZE_ROWS) -> list[tuple[int, tuple[int, int]]]:
+    """List the moves a ghost can make from a cell.
+
+    Args:
+        cell: The ghost's cell.
+        direction: The ghost's current direction (0 to 3), or -1.
+        walls: Maze cells, one list of wall masks per row (1 up, 2
+            right, 4 down, 8 left).
+        allow_reverse: Whether turning back is allowed. Ghosts only turn
+            back when frightened.
+        columns: Maze width, in cells.
+        rows: Maze height, in cells.
+
+    Returns:
+        The open moves inside the maze, in the order up, left, down,
+        right.
+    """
+
+    column, row = cell
+    reverse = (direction + 2) % 4 if direction in (0, 1, 2, 3) else -1
+    steps = ((0, 0, -1), (3, -1, 0), (2, 0, 1), (1, 1, 0))
+    moves = []
+    for side, dx, dy in steps:
+        if side == reverse and not allow_reverse:
+            continue
+        if walls[row][column] & (1 << side):
+            continue
+        nx, ny = column + dx, row + dy
+        if 0 <= nx < columns and 0 <= ny < rows:
+            moves.append((side, (nx, ny)))
+    return moves
+
+
+def corridor_distances(walls: list[list[int]], target: tuple[int, int],
+                       columns: int = MAZE_COLUMNS,
+                       rows: int = MAZE_ROWS) -> dict[tuple[int, int], int]:
+    """Count the steps from every cell to a target, along the corridors.
+
+    Walking distance avoids the dead ends that straight-line distance
+    leads ghosts into. A target outside the maze is moved to the
+    nearest cell inside it.
+
+    Args:
+        walls: Maze cells, one list of wall masks per row.
+        target: The target cell.
+        columns: Maze width, in cells.
+        rows: Maze height, in cells.
+
+    Returns:
+        A dict from each reachable cell to its number of steps from the
+        target. The target itself is 0.
+    """
+
+    start = (max(0, min(columns - 1, target[0])),
+             max(0, min(rows - 1, target[1])))
+    distances = {start: 0}
+    queue = [start]
+    steps = ((0, 0, -1), (1, 1, 0), (2, 0, 1), (3, -1, 0))
+    index = 0
+    while index < len(queue):
+        column, row = queue[index]
+        index += 1
+        for side, dx, dy in steps:
+            if walls[row][column] & (1 << side):
+                continue
+            nxt = (column + dx, row + dy)
+            if (0 <= nxt[0] < columns and 0 <= nxt[1] < rows
+                    and nxt not in distances):
+                distances[nxt] = distances[(column, row)] + 1
+                queue.append(nxt)
+    return distances
+
+
+def cheapest_move(moves: list[tuple[int, tuple[int, int]]],
+                  distances: dict[tuple[int, int], int]) -> (
+        tuple[int, tuple[int, int]] | None):
+    """Pick the move that gets closest to the target along the corridors.
+
+    Args:
+        moves: Possible moves, from `ghost_moves`.
+        distances: Steps to the target, from `corridor_distances`.
+
+    Returns:
+        The move with the fewest steps left (the first one on a tie, and
+        cells the target can't be reached from count as farthest), or
+        None if there are no moves.
+    """
+
+    best = None
+    best_cost = -1
+    for move in moves:
+        cost = distances.get(move[1], -1)
+        if cost == -1:
+            cost = len(distances) + 1
+        if best is None or cost < best_cost:
+            best = move
+            best_cost = cost
+    return best
+
+
+def safest_moves(moves: list[tuple[int, tuple[int, int]]],
+                 distances: dict[tuple[int, int], int]) -> (
+        list[tuple[int, tuple[int, int]]]):
+    """Pick the moves that get farthest from Pac-Man along the corridors.
+
+    Frightened ghosts pick one of these at random.
+
+    Args:
+        moves: Possible moves, from `ghost_moves`.
+        distances: Steps to Pac-Man, from `corridor_distances`.
+
+    Returns:
+        Every move tied for the most steps from Pac-Man, in their
+        original order.
+    """
+
+    farthest = -1
+    for move in moves:
+        farthest = max(farthest, distances.get(move[1], -1))
+    return [move for move in moves if distances.get(move[1], -1) == farthest]
+
+
+def free_moves(moves: list[tuple[int, tuple[int, int]]],
+               occupied: list[tuple[int, int]]) -> (
+        list[tuple[int, tuple[int, int]]]):
+    """Drop the moves into cells another ghost is about to enter.
+
+    Two ghosts on the same cell pick a random free way out, so they
+    don't stay stacked on top of each other.
+
+    Args:
+        moves: Possible moves, from `ghost_moves`.
+        occupied: Cells other ghosts are heading to.
+
+    Returns:
+        The moves into free cells, or all the moves if none is free.
+    """
+
+    free = [move for move in moves if move[1] not in occupied]
+    if free:
+        return free
+    return moves

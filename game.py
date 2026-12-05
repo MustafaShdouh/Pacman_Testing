@@ -19,9 +19,10 @@ from random import randint
 from rules import (ATE_SUPER, CELL_SIZE, EAT_GHOST, GHOST_RESPAWN_DELAY_MS,
                    LOSE_LIFE, advance_step, auto_move, consume_pacgum,
                    get_next_cell, get_open_sides, get_remaining_time,
+                   frightened_duration_ms, ghost_base_speed,
                    ghost_collision_outcome, is_game_over, is_inside_maze,
                    is_level_complete, is_past_halfway, is_reverse,
-                   is_super_active, is_time_up, is_victory, move,
+                   is_time_up, is_victory, move,
                    reverse_step, step_position, turn)
 
 
@@ -40,13 +41,6 @@ PACMAN_STEP_TIME = 1 / PACMAN_CELLS_PER_SECOND
 # Pac-Man from jumping ahead.
 MAX_FRAME_TIME = 0.05
 
-# Pixels a ghost moves per frame. It must divide the cell size (48) so
-# that ghosts land exactly on each cell. At 60 FPS a ghost crosses a cell
-# in 48 frames (0.8 s).
-GHOST_SPEED = 1
-
-# Milliseconds between path updates for each ghost while it chases.
-CHASE_TIMES_MS = {'inky': 5000, 'clyde': 4000, 'blinky': 6000, 'pinky': 3000}
 
 # Seed of the first level's maze, so the first layout is always the same.
 # Later levels use seed 0, which means a new random maze each time.
@@ -496,6 +490,34 @@ def move_pacman(game: GameState, available: list[list[int]], width: int,
     return eat_at
 
 
+def move_ghosts(game: GameState, ghosts: list[Ghost], maze: list[list[int]],
+                width: int, maze_top: int, elapsed: float, now: int,
+                level: int) -> None:
+    """Update every ghost's mode and move it for one frame.
+
+    Args:
+        game: State kept across frames, read for Pac-Man's position.
+        ghosts: The four ghosts, updated in place.
+        maze: Maze cells, as returned by `create_maze`.
+        width: Horizontal pixel offset of the maze's top-left corner.
+        maze_top: Vertical pixel offset of the maze's top-left corner.
+        elapsed: Seconds since the last frame.
+        now: Current tick time, in milliseconds.
+        level: Current level number.
+    """
+
+    pacman = Ghost.get_indices(game.target, width, maze_top)
+    moving = game.origin != game.target
+    blinky = next((ghost.cell for ghost in ghosts if ghost.name == "blinky"),
+                  pacman)
+    frightened_ms = frightened_duration_ms(level)
+
+    for ghost in ghosts:
+        ghost.update_mode(now, frightened_ms, GHOST_RESPAWN_DELAY_MS)
+        target = ghost.chase_target(pacman, game.direction, moving, blinky)
+        ghost.step(elapsed, target, pacman, maze, ghosts)
+
+
 def update_game(window: pygame.Surface, maze: list[list[int]],
                 elapsed: float, pacgums: dict[Any, Any],
                 config: dict[str, int], start_time: float,
@@ -538,6 +560,14 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
 
     running = True
     state = "game"
+    now = pygame.time.get_ticks()
+    frightened_ms = frightened_duration_ms(level)
+
+    if not converted:
+        base_speed = ghost_base_speed(level, PACMAN_CELLS_PER_SECOND)
+        for ghost in ghosts:
+            ghost.reset(base_speed)
+        converted = True
 
     height = ((points["height"] - (14 * 48)) // 2)
     width = ((points["width"] - (28 * 48)) // 2)
@@ -578,7 +608,9 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
         game.score, eaten = consume_pacgum(pacgums, eat_at, game.score,
                                            config)
         if eaten == ATE_SUPER:
-            game.super_start_time = pygame.time.get_ticks()
+            game.super_start_time = now
+            for ghost in ghosts:
+                ghost.frighten(now)
         if is_level_complete(pacgums['total_pacgums']):
             state = "next level"
 
@@ -586,20 +618,7 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
         game.pacman_idx = PACMAN_SPRITES[game.direction]
     x, y = game.position
 
-    is_super = is_super_active(pygame.time.get_ticks(),
-                               game.super_start_time)
-
-    for ghost in ghosts:
-
-        if ghost.can_respawn(pygame.time.get_ticks(),
-                             GHOST_RESPAWN_DELAY_MS):
-            ghost_img = ghost.name
-            if is_super:
-                ghost_img = "scared"
-                window.blit(GAME_IMAGES[f'{ghost_img}'], ghost.position)
-            else:
-                window.blit(GAME_IMAGES[f'{ghost_img}_down'],
-                            ghost.position)
+    move_ghosts(game, ghosts, maze, width, maze_top, elapsed, now, level)
 
     font = get_font(28)
     score_text = font.render(f'Score:{game.score}', True, (242, 221, 176))
@@ -638,34 +657,12 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
         window.blit(skip_level_text, (288, 920))
         window.blit(add_heart_text, (700, 920))
 
-    if not converted:
-
-        for index in range(4):
-            ghosts[index].reset(False)  # Reset attributes
-
-        converted = True
-
     display_maze(window, maze, pacgums, pacgums['super'], points)
     draw_pacman(window, game.pacman_idx, x, y)
     if cheat:
         draw_cheat_gates(window, points)
-
-    for i in range(len(ghosts)):
-
-        if not ghosts[i].death_time:
-            if is_super:
-                ghost_img = "scared"
-            else:
-                ghost_img = f"{ghosts[i].name}_{ghosts[i].direction}"
-            window.blit(GAME_IMAGES[f'{ghost_img}'],
-                        ghosts[i].position)
-
-    # Ghosts move a fixed number of pixels every frame, so their speed
-    # depends only on the frame rate, not on how fast the machine is.
     for ghost in ghosts:
-        ghost.update_path((x, y), CHASE_TIMES_MS[ghost.name], is_super,
-                          width, maze_top, pygame.time.get_ticks())
-        ghost.follow_path(window, is_super)
+        ghost.draw(window, now, frightened_ms)
 
     font = get_font(50)
     ready_text = font.render(f"   {config["lives"] - 1} lives\
@@ -675,7 +672,7 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
 
         collided = ghost.check_collision((x, y), width, maze_top)
         outcome = ghost_collision_outcome(collided or state == "time out",
-                                          is_super, ghost.is_dead,
+                                          ghost.is_frightened, ghost.is_dead,
                                           game.invincible and cheat)
 
         if outcome == LOSE_LIFE:
@@ -694,7 +691,7 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
                                         points['height'] // 2 - 100))
         elif outcome == EAT_GHOST:
             game.score += config['points_per_ghost']
-            ghost.eat_ghost(pygame.time.get_ticks())
+            ghost.eat(now)
 
     if state == 'next level' and not is_victory(level):
 
