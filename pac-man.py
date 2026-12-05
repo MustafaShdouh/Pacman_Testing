@@ -44,8 +44,10 @@ def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
     returns. The loop is capped at `FPS` frames per second. Pac-Man
     moves by the time passed since the last frame and the ghosts by a
     fixed number of pixels per frame. When the run ends with a name to
-    input, shows the name input screen and recursively starts a fresh
-    game.
+    input, shows the name input screen and then goes back to the main
+    menu in the same window. Returns once the player quits, from the
+    main menu's Quit option or by closing the window at any point, and
+    closes pygame on the way out.
 
     Args:
         keys: Game settings (lives, points, seed, level_max_time).
@@ -62,120 +64,126 @@ def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
     pygame.display.set_caption("Pacman")
 
     clock = pygame.time.Clock()
-    running = True
-    state = "main"
-    idx = 0
-    elapsed = 1 / FPS
-    maze, _ = create_maze(FIRST_MAZE_SEED)
-    start_time = 0.0
-    total_paused_time = 0
     points: dict[str, int] = dict()
-    pause_start = 0.0
-    converted = False
-    lives = keys["lives"]
-    game_end = False
-    level = 1
-    ghosts: list[Ghost] = []
-    cheat = False
-    win_loss = 'Lost'
 
-    while running:
-        if state == "pause":
-            pause_ticks = pygame.time.get_ticks()
-            state, running, idx, paused_time = pause_game(window,
-                                                          running, idx, points,
-                                                          pause_start,
-                                                          game.score)
-            total_paused_time += paused_time
-            # Frightened and eaten ghost timers don't run while paused.
-            paused_ms = pygame.time.get_ticks() - pause_ticks
-            for ghost in ghosts:
-                ghost.shift_timers(paused_ms)
-        elif state in ['collision', 'next level']:
+    # One pass of this loop is one visit to the main menu and the game
+    # started from it. Going back to the menu after the name screen
+    # starts the next pass in the same window, so the window is only
+    # created once and quitting anywhere ends the program for good.
+    while True:
+        running = True
+        state = "main"
+        idx = 0
+        elapsed = 1 / FPS
+        maze, _ = create_maze(FIRST_MAZE_SEED)
+        start_time = 0.0
+        total_paused_time = 0
+        pause_start = 0.0
+        converted = False
+        lives = keys["lives"]
+        game_end = False
+        level = 1
+        ghosts: list[Ghost] = []
+        cheat = False
+        win_loss = 'Lost'
 
-            if state == 'collision':
-                # Losing a life restarts the level timer. The 2 s added
-                # cover the pause before play resumes.
-                start_time = time() + 2
-                total_paused_time = 0
+        while running:
+            if state == "pause":
+                pause_ticks = pygame.time.get_ticks()
+                state, running, idx, paused_time = pause_game(
+                    window, running, idx, points, pause_start, game.score)
+                total_paused_time += paused_time
+                # Frightened and eaten ghost timers don't run while paused.
+                paused_ms = pygame.time.get_ticks() - pause_ticks
+                for ghost in ghosts:
+                    ghost.shift_timers(paused_ms)
+            elif state in ['collision', 'next level']:
 
-            game.place_pacman(pacman_spawn(maze, points))
-
-            if is_game_over(keys["lives"]):
-
-                state = "input"
-                keys["lives"] = lives
-                converted = False
-                game_end = True
-
-            if converted:
-                hold_screen(clock, 2000)
                 if state == 'collision':
-                    state = 'game'
+                    # Losing a life restarts the level timer. The 2 s added
+                    # cover the pause before play resumes.
+                    start_time = time() + 2
+                    total_paused_time = 0
+
+                game.place_pacman(pacman_spawn(maze, points))
+
+                if is_game_over(keys["lives"]):
+
+                    state = "input"
+                    keys["lives"] = lives
+                    converted = False
+                    game_end = True
+
+                if converted:
+                    hold_screen(clock, 2000)
+                    if state == 'collision':
+                        state = 'game'
+                    else:
+                        state == 'next level'
+                    converted = False
+
+            if state == "next level":
+
+                if not is_victory(level, MAX_LEVEL):
+                    maze, _ = create_maze(0)
+                    level, game.score, keys["lives"] = advance_level(
+                        level, game.score, keys["lives"])
+                    state = "game"
+                    game.place_pacman(pacman_spawn(maze, points))
+                    pacgums = generate_pacgums(maze, points)
+                    game.level_pacgums = pacgums['total_pacgums']
+                    total_paused_time = 0
+                    start_time = time()
+                    converted = False
                 else:
-                    state == 'next level'
-                converted = False
+                    state = "input"
+                    win_loss = "Won"
+            if state == "input":
 
-        if state == "next level":
+                hold_screen(clock, 2000)
+                game_end = False
 
-            if not is_victory(level, MAX_LEVEL):
-                maze, _ = create_maze(0)
-                level, game.score, keys["lives"] = advance_level(
-                    level, game.score, keys["lives"])
-                state = "game"
+                running = False
+
+            elif state != "game" and state != "pause":
+                if game_end:
+                    hold_screen(clock, 2000)
+                    game_end = False
+
+                running, state, idx, start_time, points, \
+                    cheat = create_menu(window, state, idx, points)
+
+                # Put them here so points is initialized
+                Ghost.maze_points = points
+                ghosts = [Ghost(GhostType.INKY), Ghost(GhostType.CLYDE),
+                          Ghost(GhostType.BLINKY), Ghost(GhostType.PINKY)]
+
                 game.place_pacman(pacman_spawn(maze, points))
                 pacgums = generate_pacgums(maze, points)
                 game.level_pacgums = pacgums['total_pacgums']
                 total_paused_time = 0
-                start_time = time()
+                game.score = 0
+                keys['lives'] = lives
+                level = 1
                 converted = False
-            else:
-                state = "input"
-                win_loss = "Won"
-        if state == "input":
+            if state == "game":
+                window.blit(GAME_IMAGES['bg'], (0, 0))
+                running, state, pause_start, \
+                    converted = update_game(window, maze, elapsed, pacgums,
+                                            keys, start_time, points,
+                                            total_paused_time, converted,
+                                            game, level, ghosts, cheat)
 
-            hold_screen(clock, 2000)
-            game_end = False
+            elapsed = min(clock.tick(FPS) / 1000, MAX_FRAME_TIME)
 
-            running = False
+        if state != 'input':
+            break
 
-        elif state != "game" and state != "pause":
-            if game_end:
-                hold_screen(clock, 2000)
-                game_end = False
-
-            running, state, idx, start_time, points, \
-                cheat = create_menu(window, state, idx, points)
-
-            # Put them here so points is initialized
-            Ghost.maze_points = points
-            ghosts = [Ghost(GhostType.INKY), Ghost(GhostType.CLYDE),
-                      Ghost(GhostType.BLINKY), Ghost(GhostType.PINKY)]
-
-            game.place_pacman(pacman_spawn(maze, points))
-            pacgums = generate_pacgums(maze, points)
-            game.level_pacgums = pacgums['total_pacgums']
-            total_paused_time = 0
-            game.score = 0
-            keys['lives'] = lives
-            level = 1
-            converted = False
-        if state == "game":
-            window.blit(GAME_IMAGES['bg'], (0, 0))
-            running, state, pause_start, \
-                converted = update_game(window, maze, elapsed, pacgums,
-                                        keys, start_time, points,
-                                        total_paused_time, converted,
-                                        game, level, ghosts, cheat)
-
-        elapsed = min(clock.tick(FPS) / 1000, MAX_FRAME_TIME)
-
-    if state == 'input':
-
+        # The run ended with a score: ask for a name, then go back to the
+        # main menu in the same window. Closing the window here quits.
         keys["lives"] = lives
-        input_name(window, points, win_loss, game.score)
-        state = "main"
-        run_game(keys, state, game)
+        if not input_name(window, points, win_loss, game.score):
+            break
 
     pygame.quit()
 
