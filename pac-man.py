@@ -3,8 +3,8 @@ import sys
 import os
 from configuration import Configuration
 from menu import create_menu, pause_game
-from game import (FIRST_MAZE_SEED, GameState, create_maze, generate_pacgums,
-                  update_game)
+from game import (FIRST_MAZE_SEED, FPS, GHOST_SPEED, PACMAN_SPEED, GameState,
+                  create_maze, generate_pacgums, update_game)
 from assets import GAME_IMAGES
 from time import time
 from ghost import Ghost, GhostType
@@ -13,13 +13,36 @@ from rules import (MAX_LEVEL, advance_level, get_config_path,
                    has_enough_levels, is_game_over, is_victory, move)
 
 
+def hold_screen(clock: pygame.time.Clock, milliseconds: int) -> None:
+    """Keep the current frame on screen for a while.
+
+    Used for the short pauses after losing a life, finishing a level or
+    ending the game. The window keeps handling system events while it
+    waits, so it never shows as "not responding", and the key presses
+    made during the pause are thrown away afterwards so they don't
+    carry over into the game.
+
+    Args:
+        clock: The main loop's clock, ticked at `FPS` while waiting.
+        milliseconds: How long to wait.
+    """
+
+    end = pygame.time.get_ticks() + milliseconds
+    while pygame.time.get_ticks() < end:
+        pygame.event.pump()
+        clock.tick(FPS)
+    pygame.event.clear((pygame.KEYDOWN, pygame.KEYUP))
+
+
 def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
     """Run the main game loop.
 
     Cycles through the states — main menu, game, pause, collision,
     next level, and name input — calling the matching function each
     frame and updating state, position and timers from what it
-    returns. When the run ends with a name to input, shows the name
+    returns. The loop is capped at `FPS` frames per second, and all
+    movement is in pixels per frame, so the game speed is the same on
+    every machine. When the run ends with a name to input, shows the name
     input screen and recursively starts a fresh game.
 
     Args:
@@ -36,10 +59,11 @@ def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
     window = pygame.display.set_mode((1920, 1080), pygame.RESIZABLE)
     pygame.display.set_caption("Pacman")
 
+    clock = pygame.time.Clock()
     running = True
     state = "main"
     idx = 0
-    speed = 2
+    speed = PACMAN_SPEED
     maze, maze_obj = create_maze(FIRST_MAZE_SEED)
     start_time = 0.0
     total_paused_time = 0
@@ -50,7 +74,7 @@ def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
     game_end = False
     level = 1
     Ghost.maze_object = maze_obj
-    Ghost.ghost_speed = 8
+    Ghost.ghost_speed = GHOST_SPEED
     ghosts = []
     cheat = False
     win_loss = 'Lost'
@@ -64,7 +88,6 @@ def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
             total_paused_time += paused_time
         elif state in ['collision', 'next level']:
 
-            death_time = pygame.time.get_ticks()
             if state == 'collision':
                 start_time += 2
 
@@ -78,15 +101,13 @@ def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
                 converted = False
                 game_end = True
 
-            while converted:
-
-                if pygame.time.get_ticks() - death_time > 2000:
-
-                    if state == 'collision':
-                        state = 'game'
-                    else:
-                        state == 'next level'
-                    converted = False
+            if converted:
+                hold_screen(clock, 2000)
+                if state == 'collision':
+                    state = 'game'
+                else:
+                    state == 'next level'
+                converted = False
 
         if state == "next level":
 
@@ -108,23 +129,15 @@ def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
                 win_loss = "Won"
         if state == "input":
 
-            game_end_time = pygame.time.get_ticks()
-            game_end = True
-
-            while game_end:
-
-                if pygame.time.get_ticks() - game_end_time > 2000:
-                    game_end = False
+            hold_screen(clock, 2000)
+            game_end = False
 
             running = False
 
         elif state != "game" and state != "pause":
-            game_over_time = pygame.time.get_ticks()
-
-            while game_end:
-
-                if pygame.time.get_ticks() - game_over_time > 2000:
-                    game_end = False
+            if game_end:
+                hold_screen(clock, 2000)
+                game_end = False
 
             running, state, idx, start_time, points, \
                 cheat = create_menu(window, state, idx, points)
@@ -154,6 +167,8 @@ def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
 
             if game.direction != -1:
                 x, y = move(x, y, game.direction, speed)
+
+        clock.tick(FPS)
 
     if state == 'input':
 

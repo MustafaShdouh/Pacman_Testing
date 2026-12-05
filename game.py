@@ -9,11 +9,12 @@ module-level globals. Directions are numbered 0 (up), 1 (right),
 """
 import pygame
 from dataclasses import dataclass
+from functools import lru_cache
 from maze_generator import MazeGenerator
 from assets import GAME_IMAGES, FONT
 from typing import Any
 from time import time
-from ghost import Ghost, MOVE_GHOST
+from ghost import Ghost
 from random import randint
 from rules import (ATE_SUPER, EAT_GHOST, GHOST_RESPAWN_DELAY_MS, LOSE_LIFE,
                    auto_move, consume_pacgum, get_next_cell, get_open_sides,
@@ -21,6 +22,21 @@ from rules import (ATE_SUPER, EAT_GHOST, GHOST_RESPAWN_DELAY_MS, LOSE_LIFE,
                    is_game_over, is_inside_maze, is_level_complete,
                    is_super_active, is_time_up, is_victory, turn)
 
+
+# Frame rate of the main loop. Every movement below is in pixels per
+# frame, so the game runs at the same speed on every machine that can
+# keep up with this frame rate.
+FPS = 60
+
+# Pixels Pac-Man and the ghosts move per frame. Both must divide the cell
+# size (48) so that they land exactly on each cell. At 60 FPS, Pac-Man
+# crosses a cell in 16 frames (about 0.27 s) and a ghost in 48 frames
+# (0.8 s), which is close to the ghost speed of the old timer based loop.
+PACMAN_SPEED = 3
+GHOST_SPEED = 1
+
+# Milliseconds between path updates for each ghost while it chases.
+CHASE_TIMES_MS = {'inky': 5000, 'clyde': 4000, 'blinky': 6000, 'pinky': 3000}
 
 # Seed of the first level's maze, so the first layout is always the same.
 # Later levels use seed 0, which means a new random maze each time.
@@ -51,6 +67,23 @@ class GameState:
     idx: int = 0
     super_start_time: float = 0.0
     invincible: bool = False
+
+
+@lru_cache(maxsize=None)
+def get_font(size: int) -> pygame.font.Font:
+    """Return the game font at a size, loading it only once.
+
+    Loading a font from disk every frame is slow enough to drop frames,
+    so each size is loaded the first time it is asked for and reused.
+
+    Args:
+        size: Font size in points.
+
+    Returns:
+        The loaded font.
+    """
+
+    return pygame.font.Font(FONT, size)
 
 
 def get_coordinates(idx: tuple[int, int],
@@ -368,7 +401,7 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
                 window.blit(GAME_IMAGES[f'{ghost_img}_down'],
                             ghost.position)
 
-    font = pygame.font.Font(FONT, 28)
+    font = get_font(28)
     score_text = font.render(f'Score:{game.score}', True, (242, 221, 176))
     window.blit(score_text, (width, height - 52))
 
@@ -388,7 +421,7 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
                             (38, 26, 18))
     window.blit(time_text, (905, 32))
 
-    font = pygame.font.Font(FONT, 20)
+    font = get_font(20)
     lives_left = font.render(f'x{config['lives']}', True, (242, 221, 176))
     window.blit(GAME_IMAGES['heart'], (width + 1240, height - 70))
     window.blit(lives_left, (width + 1290, height - 52))
@@ -446,14 +479,6 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
             if gate in gate_points.keys():
                 x, y = gate_points[gate]
 
-        chase_times = {
-            'inky': 5000, 'clyde': 4000, 'blinky': 6000, 'pinky': 3000
-        }
-        for ghost in ghosts:
-            ghost.update_path((x, y), chase_times[ghost.name],
-                              is_super, width, height,
-                              pygame.time.get_ticks())
-
         for event in pygame.event.get():
 
             if event.type == pygame.KEYDOWN:
@@ -474,12 +499,6 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
             if event.type == pygame.QUIT:
                 state = "pause"
                 pause_start_time = time()
-
-            pygame.time.set_timer(MOVE_GHOST, 160, 6)
-            if event.type == MOVE_GHOST:
-
-                for ghost in ghosts:
-                    ghost.follow_path(window, is_super)
 
         if is_level_complete(pacgums['total_pacgums']):
             state = "next level"
@@ -503,7 +522,15 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
                 if game.direction == requested:
                     game.pacman_idx = PACMAN_SPRITES[requested]
 
-    font = pygame.font.Font(FONT, 50)
+    # Ghosts move a fixed number of pixels every frame, so their speed
+    # depends only on the frame rate, not on how fast the machine is.
+    maze_top = height - height % 48
+    for ghost in ghosts:
+        ghost.update_path((x, y), CHASE_TIMES_MS[ghost.name], is_super,
+                          width, maze_top, pygame.time.get_ticks())
+        ghost.follow_path(window, is_super)
+
+    font = get_font(50)
     ready_text = font.render(f"   {config["lives"] - 1} lives\
                              \n\n Be careful !", True, (242, 221, 176))
 

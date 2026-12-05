@@ -5,8 +5,6 @@ from enum import Enum
 from random import randint
 from rules import is_respawn_due
 
-MOVE_GHOST = pygame.USEREVENT + 1
-
 
 class GhostType(Enum):
     """Ghost names and their spawn cells.
@@ -31,7 +29,8 @@ class Ghost:
         maze_points: Window dimensions, with "width" and "height" keys,
             used to center the maze.
         maze_object: Maze generator used to compute shortest paths.
-        ghost_speed: Pixels moved per step.
+        ghost_speed: Pixels moved per step. One step is taken per frame,
+            and the value must divide the cell size (48).
         type: Which ghost this is.
         name: Lowercase ghost name, used to pick its sprites.
         position: Current position in pixels, as (x, y).
@@ -48,7 +47,7 @@ class Ghost:
 
     maze_points: dict[str, int] = dict()
     maze_object: MazeGenerator
-    ghost_speed: int = 8
+    ghost_speed: int = 1
 
     def __init__(self, type: GhostType, dead: bool) -> None:
         """Create a ghost on its spawn cell.
