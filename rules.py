@@ -400,6 +400,26 @@ def turn(current: int, requested: int, open_sides: list[int],
     return requested
 
 
+def is_reverse(current: int, requested: int) -> bool:
+    """Check whether a requested direction is the opposite of the current one.
+
+    Pac-Man may reverse at any time, even between two cells, because the
+    corridor he just came through is always open.
+
+    Args:
+        current: Current direction (0 to 3), or -1 if stopped.
+        requested: Requested direction (0 to 3), or -1 for none.
+
+    Returns:
+        True if both are real directions and point opposite ways,
+        otherwise False.
+    """
+
+    if current not in (0, 1, 2, 3) or requested not in (0, 1, 2, 3):
+        return False
+    return requested == (current + 2) % 4
+
+
 def move(x: int, y: int, direction: int, speed: int) -> tuple[int, int]:
     """Move a position one step in a direction.
 

@@ -1,7 +1,8 @@
 from pydantic import (BaseModel, Field,  model_validator,
                       ValidationError, ConfigDict)
 import pygame
-from assets import MENU_IMAGES, GAME_IMAGES, FONT
+from assets import MENU_IMAGES, FONT
+from game import blur_screen
 from highscores import load_highscores, write_highscores
 from rules import (MAX_HIGHSCORES, MAX_NAME_LENGTH, is_valid_score,
                    top_scores, validate_player_name)
@@ -109,11 +110,14 @@ def input_name(window: pygame.Surface, points: dict[str, int],
                                  (183, 215, 194))
     skip_input = text_font.render('Press ESC to skip', True, (95, 215, 215))
 
+    background = window.copy()
+    blur_screen(background)
+
     pygame.key.start_text_input()
     running = True
     while running:
 
-        window.blit(GAME_IMAGES["blur"])
+        window.blit(background, (0, 0))
         window.blit(MENU_IMAGES["input_img"], point)
         window.blit(name_input, (point[0] + 250, point[1] - 100))
         window.blit(score_txt, (point[0] + 350, point[1] - 150))

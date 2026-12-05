@@ -1,11 +1,9 @@
 import pygame
-from mazegenerator import MazeGenerator
+from maze_generator import MazeGenerator
 from assets import GAME_IMAGES
 from enum import Enum
 from random import randint
 from rules import is_respawn_due
-
-MOVE_GHOST = pygame.USEREVENT + 1
 
 
 class GhostType(Enum):
@@ -31,7 +29,8 @@ class Ghost:
         maze_points: Window dimensions, with "width" and "height" keys,
             used to center the maze.
         maze_object: Maze generator used to compute shortest paths.
-        ghost_speed: Pixels moved per step.
+        ghost_speed: Pixels moved per step. One step is taken per frame,
+            and the value must divide the cell size (48).
         type: Which ghost this is.
         name: Lowercase ghost name, used to pick its sprites.
         position: Current position in pixels, as (x, y).
@@ -48,7 +47,7 @@ class Ghost:
 
     maze_points: dict[str, int] = dict()
     maze_object: MazeGenerator
-    ghost_speed: int = 8
+    ghost_speed: int = 1
 
     def __init__(self, type: GhostType, dead: bool) -> None:
         """Create a ghost on its spawn cell.
@@ -184,8 +183,8 @@ class Ghost:
                          pacman_point: tuple[int, int]) -> tuple[int, int]:
         """Pick a random cell for the ghost to run to.
 
-        The cell is at least 5 columns and 5 rows away from Pac-Man, is
-        not part of the "42" pattern, and is not the ghost's own cell.
+        The cell is at least 5 columns and 5 rows away from Pac-Man and is
+        not the ghost's own cell.
 
         Args:
             pacman_point: Pac-Man's cell, as (column, row).
@@ -194,19 +193,14 @@ class Ghost:
             The chosen cell, as (column, row).
         """
 
-        # Had to hardcode this :3
-        is_42 = [(10, 4), (10, 5), (10, 6), (11, 6), (12, 6), (12, 7),
-                 (12, 8), (15, 8), (16, 8), (14, 6), (15, 6), (16, 6),
-                 (14, 7), (14, 8), (16, 4), (16, 5), (14, 4), (15, 4)]
-
         x = randint(0, 27)
         y = randint(0, 13)
 
         # Gets a point thats at least 5 rows/columns far from pacman
-        # can't be a 42 cell and can't be the same ghost point
+        # and can't be the same ghost point
         while (x in range(pacman_point[0] - 5, pacman_point[0] + 5) or
                y in range(pacman_point[1] - 5, pacman_point[1] + 5) or
-               (x, y) in is_42 or (x, y) == self.position):
+               (x, y) == self.position):
 
             x = randint(0, 27)
             y = randint(0, 13)
