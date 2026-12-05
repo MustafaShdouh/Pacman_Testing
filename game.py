@@ -669,9 +669,10 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
 
     Returns:
         A tuple of (running, state, pause_start_time, converted).
-        `running` is always True. `state` is "game", "pause",
-        "next level", "time out" or "collision". `pause_start_time` is
-        when the pause began, or 0.0 if not paused.
+        `running` is False when the window was closed. `state` is
+        "game", "pause", "next level", "time out" or "collision".
+        `pause_start_time` is when the pause began, or 0.0 if not
+        paused.
     """
 
     running = True
@@ -716,8 +717,7 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
                     config['lives'] += 1
 
         if event.type == pygame.QUIT:
-            state = "pause"
-            pause_start_time = time()
+            running = False
 
     remaining = get_remaining_time(config['level_max_time'],
                                    count_time(start_time, time()),

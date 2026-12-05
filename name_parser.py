@@ -87,8 +87,9 @@ def input_name(window: pygame.Surface, points: dict[str, int],
         score: The player's final score.
 
     Returns:
-        True when the screen is closed, whether by saving the score or
-        by closing the window.
+        True when the player leaves the screen with Enter (score saved)
+        or Esc (skipped), so the game goes back to the main menu.
+        False when the window is closed, so the game quits.
     """
 
     valid = False
@@ -114,8 +115,7 @@ def input_name(window: pygame.Surface, points: dict[str, int],
     blur_screen(background)
 
     pygame.key.start_text_input()
-    running = True
-    while running:
+    while True:
 
         window.blit(background, (0, 0))
         window.blit(MENU_IMAGES["input_img"], point)
@@ -126,7 +126,8 @@ def input_name(window: pygame.Surface, points: dict[str, int],
         for event in pygame.event.get():
 
             if event.type == pygame.QUIT:
-                running = False
+                pygame.key.stop_text_input()
+                return False
 
             if event.type == pygame.TEXTINPUT:
 
@@ -158,8 +159,10 @@ def input_name(window: pygame.Surface, points: dict[str, int],
                 elif event.key == pygame.K_RETURN:
                     if valid:
                         save_score(player, score)
+                        pygame.key.stop_text_input()
                         return True
                 elif event.key == pygame.K_ESCAPE:
+                    pygame.key.stop_text_input()
                     return True
 
         if error_msg:
@@ -173,5 +176,3 @@ def input_name(window: pygame.Surface, points: dict[str, int],
         pygame.display.update()
 
         clock.tick(60)
-
-    return True
