@@ -20,7 +20,8 @@ from rules import (ATE_SUPER, EAT_GHOST, GHOST_RESPAWN_DELAY_MS, LOSE_LIFE,
                    auto_move, consume_pacgum, get_next_cell, get_open_sides,
                    get_remaining_time, ghost_collision_outcome,
                    is_game_over, is_inside_maze, is_level_complete,
-                   is_super_active, is_time_up, is_victory, turn)
+                   is_reverse, is_super_active, is_time_up, is_victory,
+                   turn)
 
 
 # Frame rate of the main loop. Every movement below is in pixels per
@@ -45,6 +46,14 @@ FIRST_MAZE_SEED = 2026
 # Pac-Man sprite index for each direction (see `draw_pacman`).
 PACMAN_SPRITES = {0: 0, 1: 3, 2: 1, 3: 2}
 
+# Direction asked for by each movement key (WASD and arrow keys).
+DIRECTION_KEYS = {
+    pygame.K_w: 0, pygame.K_UP: 0,
+    pygame.K_d: 1, pygame.K_RIGHT: 1,
+    pygame.K_s: 2, pygame.K_DOWN: 2,
+    pygame.K_a: 3, pygame.K_LEFT: 3,
+}
+
 
 @dataclass
 class GameState:
@@ -59,6 +68,10 @@ class GameState:
         super_start_time: Tick time the last super pacgum was eaten, or
             0.0 if none was eaten yet.
         invincible: Whether cheat mode invincibility is on.
+        queued_direction: The last direction key pressed that hasn't
+            been used yet (0 to 3), or -1 if none. It is applied at the
+            first cell where that turn is allowed, so a key pressed a
+            little before an intersection still turns there.
     """
 
     score: int = 0
@@ -67,6 +80,7 @@ class GameState:
     idx: int = 0
     super_start_time: float = 0.0
     invincible: bool = False
+    queued_direction: int = -1
 
 
 @lru_cache(maxsize=None)
@@ -463,68 +477,78 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
                         ghosts[i].position)
 
     available = get_available_cells(maze)
+    maze_top = height - height % 48
+
+    # Read the events every frame, so no key press is ever missed.
+    for event in pygame.event.get():
+
+        if event.type == pygame.KEYDOWN:
+
+            if event.key in DIRECTION_KEYS:
+                game.queued_direction = DIRECTION_KEYS[event.key]
+
+            if event.key in (pygame.K_p, pygame.K_ESCAPE):
+                state = "pause"
+                pause_start_time = time()
+
+            if cheat:
+
+                if event.key == pygame.K_k:
+                    game.invincible = not game.invincible
+                elif event.key == pygame.K_n:
+                    state = "next level"
+                elif event.key == pygame.K_h:
+                    config['lives'] += 1
+
+        if event.type == pygame.QUIT:
+            state = "pause"
+            pause_start_time = time()
 
     if x % 48 == 0 and y % 48 == 0:
-        row = (y - height + 48) // 48
-        column = (x - width) // 48
+
+        column, row = Ghost.get_indices((x, y), width, maze_top)
         game.idx = row * 28 + column
         game.direction = auto_move(game.direction, available[game.idx])
 
-    if (x / 2) % 24 == 0 and (y / 2) % 24 == 0:
-
-        height -= height % 48
-
         if cheat:
-            gate = Ghost.get_indices((x, y), width, height)
+            gate = Ghost.get_indices((x, y), width, maze_top)
             if gate in gate_points.keys():
                 x, y = gate_points[gate]
-
-        for event in pygame.event.get():
-
-            if event.type == pygame.KEYDOWN:
-
-                if event.key in (pygame.K_p, pygame.K_ESCAPE):
-                    state = "pause"
-                    pause_start_time = time()
-
-                if cheat:
-
-                    if event.key == pygame.K_k:
-                        game.invincible = not game.invincible
-                    elif event.key == pygame.K_n:
-                        state = "next level"
-                    elif event.key == pygame.K_h:
-                        config['lives'] += 1
-
-            if event.type == pygame.QUIT:
-                state = "pause"
-                pause_start_time = time()
 
         if is_level_complete(pacgums['total_pacgums']):
             state = "next level"
 
-        keys = pygame.key.get_pressed()
-        pressed = {
-            0: keys[pygame.K_w] or keys[pygame.K_UP],
-            3: keys[pygame.K_a] or keys[pygame.K_LEFT],
-            2: keys[pygame.K_s] or keys[pygame.K_DOWN],
-            1: keys[pygame.K_d] or keys[pygame.K_RIGHT],
-        }
-        column, row = Ghost.get_indices((x, y), width, height)
+        # A queued key press wins. Without one, the keys held down are
+        # tried in this order, so the last allowed one wins.
+        if game.queued_direction != -1:
+            requests = [game.queued_direction]
+        else:
+            keys = pygame.key.get_pressed()
+            requests = [direction for direction in (0, 3, 2, 1)
+                        if any(keys[key] for key, wanted
+                               in DIRECTION_KEYS.items()
+                               if wanted == direction)]
 
-        # Checked in this order, so the last allowed key wins.
-        for requested in (0, 3, 2, 1):
-            if pressed[requested]:
-                target = get_next_cell(column, row, requested)
-                game.direction = turn(game.direction, requested,
-                                      available[game.idx],
-                                      is_inside_maze(*target))
-                if game.direction == requested:
-                    game.pacman_idx = PACMAN_SPRITES[requested]
+        column, row = Ghost.get_indices((x, y), width, maze_top)
+        for requested in requests:
+            target = get_next_cell(column, row, requested)
+            game.direction = turn(game.direction, requested,
+                                  available[game.idx],
+                                  is_inside_maze(*target))
+
+        if game.direction == game.queued_direction:
+            game.queued_direction = -1
+
+    elif is_reverse(game.direction, game.queued_direction):
+        # Turning back is allowed between cells too.
+        game.direction = game.queued_direction
+        game.queued_direction = -1
+
+    if game.direction != -1:
+        game.pacman_idx = PACMAN_SPRITES[game.direction]
 
     # Ghosts move a fixed number of pixels every frame, so their speed
     # depends only on the frame rate, not on how fast the machine is.
-    maze_top = height - height % 48
     for ghost in ghosts:
         ghost.update_path((x, y), CHASE_TIMES_MS[ghost.name], is_super,
                           width, maze_top, pygame.time.get_ticks())
@@ -536,7 +560,7 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
 
     for ghost in ghosts:
 
-        collided = ghost.check_collision((x, y), width, height)
+        collided = ghost.check_collision((x, y), width, maze_top)
         outcome = ghost_collision_outcome(collided or state == "time out",
                                           is_super, ghost.is_dead,
                                           game.invincible and cheat)
