@@ -3,14 +3,15 @@ import sys
 import os
 from configuration import Configuration
 from menu import create_menu, pause_game
-from game import (FIRST_MAZE_SEED, FPS, GHOST_SPEED, PACMAN_SPEED, GameState,
-                  create_maze, generate_pacgums, update_game)
+from game import (FIRST_MAZE_SEED, FPS, MAX_FRAME_TIME,
+                  GameState, create_maze, generate_pacgums, pacman_spawn,
+                  update_game)
 from assets import GAME_IMAGES
 from time import time
 from ghost import Ghost, GhostType
 from name_parser import input_name
 from rules import (MAX_LEVEL, advance_level, get_config_path,
-                   has_enough_levels, is_game_over, is_victory, move)
+                   has_enough_levels, is_game_over, is_victory)
 
 
 def hold_screen(clock: pygame.time.Clock, milliseconds: int) -> None:
@@ -40,10 +41,11 @@ def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
     Cycles through the states — main menu, game, pause, collision,
     next level, and name input — calling the matching function each
     frame and updating state, position and timers from what it
-    returns. The loop is capped at `FPS` frames per second, and all
-    movement is in pixels per frame, so the game speed is the same on
-    every machine. When the run ends with a name to input, shows the name
-    input screen and recursively starts a fresh game.
+    returns. The loop is capped at `FPS` frames per second. Pac-Man
+    moves by the time passed since the last frame and the ghosts by a
+    fixed number of pixels per frame. When the run ends with a name to
+    input, shows the name input screen and recursively starts a fresh
+    game.
 
     Args:
         keys: Game settings (lives, points, seed, level_max_time).
@@ -63,8 +65,8 @@ def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
     running = True
     state = "main"
     idx = 0
-    speed = PACMAN_SPEED
-    maze, maze_obj = create_maze(FIRST_MAZE_SEED)
+    elapsed = 1 / FPS
+    maze, _ = create_maze(FIRST_MAZE_SEED)
     start_time = 0.0
     total_paused_time = 0
     points: dict[str, int] = dict()
@@ -73,26 +75,31 @@ def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
     lives = keys["lives"]
     game_end = False
     level = 1
-    Ghost.maze_object = maze_obj
-    Ghost.ghost_speed = GHOST_SPEED
-    ghosts = []
+    ghosts: list[Ghost] = []
     cheat = False
     win_loss = 'Lost'
 
     while running:
         if state == "pause":
+            pause_ticks = pygame.time.get_ticks()
             state, running, idx, paused_time = pause_game(window,
                                                           running, idx, points,
                                                           pause_start,
                                                           game.score)
             total_paused_time += paused_time
+            # Frightened and eaten ghost timers don't run while paused.
+            paused_ms = pygame.time.get_ticks() - pause_ticks
+            for ghost in ghosts:
+                ghost.shift_timers(paused_ms)
         elif state in ['collision', 'next level']:
 
             if state == 'collision':
-                start_time += 2
+                # Losing a life restarts the level timer. The 2 s added
+                # cover the pause before play resumes.
+                start_time = time() + 2
+                total_paused_time = 0
 
-            x, y = (points["width"] // 2) - 48, (points["height"] // 2) - 48
-            y = y - y % 48
+            game.place_pacman(pacman_spawn(maze, points))
 
             if is_game_over(keys["lives"]):
 
@@ -112,18 +119,16 @@ def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
         if state == "next level":
 
             if not is_victory(level, MAX_LEVEL):
-                maze, maze_obj = create_maze(0)
+                maze, _ = create_maze(0)
                 level, game.score, keys["lives"] = advance_level(
                     level, game.score, keys["lives"])
                 state = "game"
-                x, y = (points["width"] // 2 - 48,
-                        points["height"] // 2 - 48)
-                y = y - y % 48
+                game.place_pacman(pacman_spawn(maze, points))
                 pacgums = generate_pacgums(maze, points)
+                game.level_pacgums = pacgums['total_pacgums']
                 total_paused_time = 0
                 start_time = time()
                 converted = False
-                Ghost.maze_object = maze_obj
             else:
                 state = "input"
                 win_loss = "Won"
@@ -144,14 +149,12 @@ def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
 
             # Put them here so points is initialized
             Ghost.maze_points = points
-            ghosts = [Ghost(GhostType.INKY, False,),
-                      Ghost(GhostType.CLYDE, False),
-                      Ghost(GhostType.BLINKY, False),
-                      Ghost(GhostType.PINKY, False)]
+            ghosts = [Ghost(GhostType.INKY), Ghost(GhostType.CLYDE),
+                      Ghost(GhostType.BLINKY), Ghost(GhostType.PINKY)]
 
-            x, y = (points["width"] // 2) - 48, (points["height"] // 2) - 48
-            y = y - y % 48
+            game.place_pacman(pacman_spawn(maze, points))
             pacgums = generate_pacgums(maze, points)
+            game.level_pacgums = pacgums['total_pacgums']
             total_paused_time = 0
             game.score = 0
             keys['lives'] = lives
@@ -159,16 +162,13 @@ def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
             converted = False
         if state == "game":
             window.blit(GAME_IMAGES['bg'], (0, 0))
-            x, y, running, state, pause_start, \
-                converted = update_game(window, maze, x, y, pacgums,
+            running, state, pause_start, \
+                converted = update_game(window, maze, elapsed, pacgums,
                                         keys, start_time, points,
                                         total_paused_time, converted,
                                         game, level, ghosts, cheat)
 
-            if game.direction != -1:
-                x, y = move(x, y, game.direction, speed)
-
-        clock.tick(FPS)
+        elapsed = min(clock.tick(FPS) / 1000, MAX_FRAME_TIME)
 
     if state == 'input':
 

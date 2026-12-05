@@ -1,15 +1,45 @@
+"""The ghosts: their modes, movement and drawing.
+
+Ghosts move from cell to cell on a timer, like Pac-Man, and are drawn
+part way between two cells. Each decision (where to aim, which way to
+turn, how fast to go) is a pure function in rules.py; this module keeps
+each ghost's state and applies those decisions.
+"""
 import pygame
-from maze_generator import MazeGenerator
-from assets import GAME_IMAGES
 from enum import Enum
-from random import randint
-from rules import is_respawn_due
+from random import choice
+from assets import GAME_IMAGES
+from rules import (CELL_SIZE, CHASE, EYES_SPEED_RATIO, EYES_TIMEOUT_MS,
+                   FRIGHTENED_SPEED_RATIO, SCATTER, advance_step,
+                   blinky_target, cheapest_move, closest_move, clyde_target,
+                   corridor_distances, free_moves, ghost_moves, inky_target,
+                   is_flashing, is_respawn_due, is_super_active, pinky_target,
+                   rescale_timer, safest_moves, scatter_target, step_position)
+
+
+# Ghost modes, besides `SCATTER` and `CHASE` from rules.py.
+FRIGHTENED = "frightened"
+DEAD = "dead"
+
+# Sprite name for each direction.
+DIRECTION_NAMES = ("up", "right", "down", "left")
+
+# Milliseconds each flash lasts while frightened mode is running out.
+FLASH_MS = 200
+
+# Opacity (0 to 255) of an eaten ghost on its way home. There is no eyes
+# sprite, so a faded ghost stands in for one.
+EYES_ALPHA = 90
+
+# Faded copies of the ghost sprites, made the first time they are needed.
+_faded_images: dict[str, pygame.Surface] = dict()
 
 
 class GhostType(Enum):
-    """Ghost names and their spawn cells.
+    """Ghost names and their home cells.
 
-    Each value is the (column, row) grid cell where the ghost starts.
+    Each value is the (column, row) cell where the ghost starts, and
+    where it goes back to after being eaten.
     """
 
     INKY = (1, 0)
@@ -21,209 +51,375 @@ class GhostType(Enum):
 class Ghost:
     """A ghost that chases Pac-Man through the maze.
 
-    When Pac-Man eats a super pacgum, the ghost turns scared and runs to
-    a random far away cell instead. The class attributes are shared by
-    all ghosts and must be set before creating one.
-
     Attributes:
         maze_points: Window dimensions, with "width" and "height" keys,
-            used to center the maze.
-        maze_object: Maze generator used to compute shortest paths.
-        ghost_speed: Pixels moved per step. One step is taken per frame,
-            and the value must divide the cell size (48).
+            used to center the maze. Shared by all ghosts, and must be
+            set before a ghost is drawn.
         type: Which ghost this is.
-        name: Lowercase ghost name, used to pick its sprites.
-        position: Current position in pixels, as (x, y).
-        path: Steps to follow, as a string of 'N', 'E', 'S' and 'W'.
-        path_index: Index of the next step to take in `path`.
-        path_time: Tick time when `path` was last computed.
-        step_count: Number of steps taken inside the current cell. It
-            is 0 when the ghost is exactly on a cell.
-        death_time: Tick time when the ghost was eaten, 0.0 if alive.
-        is_dead: Whether the ghost is currently eaten.
-        direction: Facing direction ("up", "down", "left" or "right"),
-            used to pick the sprite.
+        name: Lowercase ghost name, used to pick its sprites and its
+            chase target.
+        home: The ghost's home cell, as (column, row).
+        origin: Cell the ghost is leaving.
+        cell: Cell the ghost is heading to (or standing on).
+        move_timer: Seconds spent so far on the step from `origin` to
+            `cell`.
+        base_speed: Normal speed on this level, in cells per second.
+        speed: Current speed, in cells per second.
+        direction: Direction of travel (0 up, 1 right, 2 down, 3 left).
+        mode: `SCATTER`, `CHASE`, `FRIGHTENED` or `DEAD`.
+        frightened_since: Tick time the ghost became frightened, or 0.0.
+        death_time: Tick time the ghost was eaten, or 0.0 if alive.
+        home_time: Tick time an eaten ghost got back home, or 0.0.
     """
 
     maze_points: dict[str, int] = dict()
-    maze_object: MazeGenerator
-    ghost_speed: int = 1
 
-    def __init__(self, type: GhostType, dead: bool) -> None:
-        """Create a ghost on its spawn cell.
+    def __init__(self, type: GhostType) -> None:
+        """Create a ghost on its home cell.
 
         Args:
-            type: Which ghost to create. Decides its name and spawn cell.
-            dead: If False, `death_time` starts at 0.0. If True, it is
-                left unset until `eat_ghost` is called.
+            type: Which ghost to create. Decides its name and home cell.
         """
 
         self.type: GhostType = type
-        self.name: str = self.type.name.lower()
-        self.position: tuple[int, int] = self.type.value
-        self.path: str = ''
-        self.path_index: int = 0
-        self.path_time: float = 0.0
-        self.step_count: int = 0
-        self.death_time: float
-        self.is_dead: bool = False
-        self.direction: str = "down"
-        self.convert_position()
-        if not dead:
-            self.death_time = 0.0
+        self.name: str = type.name.lower()
+        self.home: tuple[int, int] = type.value
+        self.base_speed: float = 0.0
+        self.reset(0.0)
 
-    def reset(self, dead: bool) -> None:
-        """Send the ghost back to its spawn cell and clear its path.
+    def reset(self, base_speed: float) -> None:
+        """Put the ghost back on its home cell, alive and scattering.
 
         Args:
-            dead: If False, `death_time` is also cleared. If True, the
-                current `death_time` is kept.
+            base_speed: Normal speed on this level, in cells per second.
         """
 
-        self.position = self.type.value
-        self.path = ''
-        self.path_index = 0
-        self.path_time = 0.0
-        self.step_count = 0
-        self.is_dead = False
-        self.direction = "down"
-        self.convert_position()
-        if not dead:
-            self.death_time = 0.0
+        self.origin: tuple[int, int] = self.home
+        self.cell: tuple[int, int] = self.home
+        self.move_timer: float = 0.0
+        self.base_speed = base_speed
+        self.speed: float = base_speed
+        self.direction: int = 3
+        self.mode: str = SCATTER
+        self.frightened_since: float = 0.0
+        self.death_time: float = 0.0
+        self.home_time: float = 0.0
 
-    def convert_position(self) -> None:
-        """Convert `position` from a (column, row) cell to (x, y) pixels.
+    @staticmethod
+    def cell_to_pixels(cell: tuple[int, int]) -> tuple[int, int]:
+        """Convert a (column, row) cell to its top-left pixel position.
 
-        The maze is centered in the window using `maze_points`.
+        Args:
+            cell: The cell.
+
+        Returns:
+            The (x, y) pixel position, with the maze centered in the
+            window as in `game.get_coordinates`.
         """
 
-        column, row = self.position[0], self.position[1]
+        x = ((Ghost.maze_points['width'] - (28 * 48)) // 2) + cell[0] * 48
+        y = ((Ghost.maze_points['height'] - (14 * 48)) // 2) + cell[1] * 48
+        y -= y % 48
+        return (x, y)
 
-        x = ((Ghost.maze_points['width'] - (28 * 48)) // 2) + column * 48
-        y = ((Ghost.maze_points['height'] - (14 * 48)) // 2) + row * 48
+    @property
+    def position(self) -> tuple[int, int]:
+        """The ghost's pixel position this frame, part way along its step."""
 
-        y -= y % 48  # So y becomes divisble by 48.
+        step_time = 1 / self.speed if self.speed > 0 else 0.0
+        return step_position(Ghost.cell_to_pixels(self.origin),
+                             Ghost.cell_to_pixels(self.cell),
+                             self.move_timer, step_time)
 
-        self.position = (x, y)
+    @property
+    def is_dead(self) -> bool:
+        """Whether the ghost is currently eaten."""
 
-    def walk_a_step(self, window: pygame.Surface,
-                    step: str, is_super: bool) -> tuple[int, int]:
-        """Move one step in a direction and draw the ghost there.
+        return self.mode == DEAD
 
-        Updates `direction` and draws the matching sprite, or the scared
-        sprite if a super pacgum is active. `position` is not changed,
-        so the caller has to store the returned value.
+    @property
+    def is_frightened(self) -> bool:
+        """Whether the ghost is frightened and can be eaten."""
+
+        return self.mode == FRIGHTENED
+
+    def shift_timers(self, milliseconds: int) -> None:
+        """Push the ghost's running timers back, after a pause.
+
+        Args:
+            milliseconds: How long the game was paused.
+        """
+
+        if self.frightened_since:
+            self.frightened_since += milliseconds
+        if self.death_time:
+            self.death_time += milliseconds
+        if self.home_time:
+            self.home_time += milliseconds
+
+    def set_speed(self, speed: float) -> None:
+        """Change speed without jumping on screen.
+
+        Args:
+            speed: The new speed, in cells per second.
+        """
+
+        self.move_timer = rescale_timer(self.move_timer, self.speed, speed)
+        self.speed = speed
+
+    def reverse(self) -> None:
+        """Turn the ghost's direction around.
+
+        It finishes the step it is on, and from the next cell it can't
+        carry on the way it was going, so it turns back or aside.
+        """
+
+        self.direction = (self.direction + 2) % 4
+
+    def frighten(self, now: int) -> None:
+        """Make the ghost frightened after Pac-Man eats a super pacgum.
+
+        A frightened ghost slows down, turns around and runs from
+        Pac-Man. An eaten ghost is not affected.
+
+        Args:
+            now: Current tick time, in milliseconds.
+        """
+
+        if self.mode == DEAD:
+            return
+        self.mode = FRIGHTENED
+        self.frightened_since = now
+        self.set_speed(self.base_speed * FRIGHTENED_SPEED_RATIO)
+        self.reverse()
+
+    def eat(self, now: int) -> None:
+        """Mark the ghost as eaten by Pac-Man.
+
+        Its eyes then head back home along the shortest corridor, at
+        twice its normal speed.
+
+        Args:
+            now: Current tick time, in milliseconds.
+        """
+
+        self.mode = DEAD
+        self.death_time = now
+        self.home_time = 0.0
+        self.frightened_since = 0.0
+        self.set_speed(self.base_speed * EYES_SPEED_RATIO)
+
+    def send_home(self, now: int) -> None:
+        """Put an eaten ghost straight on its home cell.
+
+        Args:
+            now: Current tick time, in milliseconds.
+        """
+
+        self.origin = self.home
+        self.cell = self.home
+        self.move_timer = 0.0
+        self.home_time = now
+
+    def revive(self, wave_mode: str) -> None:
+        """Bring an eaten ghost back to life on its home cell.
+
+        Args:
+            wave_mode: The current wave, `SCATTER` or `CHASE`.
+        """
+
+        self.mode = wave_mode
+        self.death_time = 0.0
+        self.home_time = 0.0
+        self.frightened_since = 0.0
+        self.speed = self.base_speed
+        self.origin = self.cell
+        self.move_timer = 0.0
+
+    def update_mode(self, now: int, frightened_ms: int, respawn_ms: int,
+                    wave_mode: str) -> None:
+        """End frightened mode or revive the ghost when their time is up.
+
+        An eaten ghost comes back once it has been home for
+        `respawn_ms`. Either way the ghost rejoins the current wave.
+
+        Args:
+            now: Current tick time, in milliseconds.
+            frightened_ms: How long frightened mode lasts.
+            respawn_ms: How long an eaten ghost waits at home (R18).
+            wave_mode: The current wave, `SCATTER` or `CHASE`.
+        """
+
+        if self.mode == FRIGHTENED and not is_super_active(
+                now, self.frightened_since, frightened_ms):
+            self.mode = wave_mode
+            self.frightened_since = 0.0
+            self.set_speed(self.base_speed)
+        elif self.mode == DEAD:
+            if not self.home_time:
+                if self.cell == self.home and self.origin == self.home:
+                    self.home_time = now
+                elif is_respawn_due(self.death_time, now, EYES_TIMEOUT_MS):
+                    self.send_home(now)
+            elif is_respawn_due(self.home_time, now, respawn_ms):
+                self.revive(wave_mode)
+
+    def switch_wave(self, wave_mode: str) -> None:
+        """Join a new scatter or chase wave, turning around.
+
+        Frightened and eaten ghosts are not affected.
+
+        Args:
+            wave_mode: The new wave, `SCATTER` or `CHASE`.
+        """
+
+        if self.mode in (SCATTER, CHASE):
+            self.mode = wave_mode
+            self.reverse()
+
+    def cruise_elroy(self, stage: int, speed: float) -> None:
+        """Apply Blinky's Cruise Elroy stage.
+
+        Only a scattering or chasing ghost is affected. In stage 2 he
+        also stops scattering and chases.
+
+        Args:
+            stage: Cruise Elroy stage, from `rules.elroy_stage`.
+            speed: His speed for that stage, from `rules.elroy_speed`.
+        """
+
+        if self.mode not in (SCATTER, CHASE):
+            return
+        if speed != self.speed:
+            self.set_speed(speed)
+        if stage == 2 and self.mode == SCATTER:
+            self.mode = CHASE
+
+    def target(self, pacman: tuple[int, int], pacman_direction: int,
+               pacman_moving: bool,
+               blinky: tuple[int, int]) -> tuple[int, int]:
+        """Return the cell this ghost aims for.
+
+        While scattering it aims past its own corner, and while chasing
+        each ghost has its own target.
+
+        Args:
+            pacman: Pac-Man's cell.
+            pacman_direction: Pac-Man's direction, or -1 if stopped.
+            pacman_moving: Whether Pac-Man is moving.
+            blinky: Blinky's cell, used by Inky.
+
+        Returns:
+            The target cell.
+        """
+
+        if self.mode == SCATTER:
+            return scatter_target(self.home)
+        if self.name == "pinky":
+            return pinky_target(pacman, pacman_direction)
+        if self.name == "inky":
+            return inky_target(pacman, pacman_direction, pacman_moving,
+                               self.cell, blinky)
+        if self.name == "clyde":
+            return clyde_target(pacman, self.cell)
+        return blinky_target(pacman)
+
+    def step(self, elapsed: float, target: tuple[int, int],
+             pacman: tuple[int, int], walls: list[list[int]],
+             others: list['Ghost']) -> None:
+        """Move the ghost for one frame.
+
+        When it reaches a cell it picks the next one right away: eaten
+        eyes take the shortest corridor home, a
+        frightened ghost runs as far from Pac-Man as it can, two ghosts
+        on the same cell split up, a scattering ghost heads straight for
+        its target, and a chasing one takes the shortest corridor to it.
+        Ghosts don't turn back unless frightened or stuck in a dead end.
+
+        Args:
+            elapsed: Seconds since the last frame.
+            target: The cell to aim for.
+            pacman: Pac-Man's cell.
+            walls: Maze cells, one list of wall masks per row.
+            others: All the ghosts. The ghost itself is skipped.
+        """
+
+        if self.speed <= 0 or (self.mode == DEAD and self.home_time):
+            return
+        self.move_timer, arrived = advance_step(self.move_timer, elapsed,
+                                                1 / self.speed)
+        if not arrived:
+            return
+
+        self.origin = self.cell
+        if self.mode == DEAD:
+            if self.cell == self.home:
+                self.move_timer = 0.0
+                return
+            moves = ghost_moves(self.cell, self.direction, walls, True)
+            best = cheapest_move(moves, corridor_distances(walls, self.home))
+            if best is None:
+                self.move_timer = 0.0
+                return
+            self.direction, self.cell = best
+            return
+        moves = ghost_moves(self.cell, self.direction, walls,
+                            self.mode == FRIGHTENED)
+        if not moves:
+            moves = ghost_moves(self.cell, self.direction, walls, True)
+        if not moves:
+            self.move_timer = 0.0
+            return
+
+        overlapping = False
+        occupied = []
+        for other in others:
+            if other is self or other.mode == DEAD:
+                continue
+            if other.cell == self.cell:
+                overlapping = True
+            if other.origin == self.cell and other.cell != self.cell:
+                overlapping = True
+                occupied.append(other.cell)
+
+        if self.mode == FRIGHTENED:
+            move = choice(safest_moves(
+                moves, corridor_distances(walls, pacman)))
+        elif overlapping and len(moves) > 1:
+            move = choice(free_moves(moves, occupied))
+        elif self.mode == SCATTER:
+            best = closest_move(moves, target)
+            move = best if best is not None else moves[0]
+        else:
+            best = cheapest_move(moves, corridor_distances(walls, target))
+            move = best if best is not None else moves[0]
+
+        self.direction, self.cell = move
+
+    def draw(self, window: pygame.Surface, now: int,
+             frightened_ms: int) -> None:
+        """Draw the ghost. An eaten ghost is drawn faded.
 
         Args:
             window: The pygame surface to draw on.
-            step: Direction to move: 'N', 'E', 'S' or 'W'.
-            is_super: Whether a super pacgum is active.
-
-        Returns:
-            The new (x, y) position in pixels.
+            now: Current tick time, in milliseconds.
+            frightened_ms: How long frightened mode lasts, used to flash
+                the ghost when it is about to end.
         """
 
-        speed = type(self).ghost_speed
-        directions = {
-            'N': 'up', 'E': 'right', 'S': 'down', 'W': 'left'
-        }
-        x, y = self.position
-
-        if step == 'N':
-            y -= speed
-        elif step == 'E':
-            x += speed
-        elif step == 'S':
-            y += speed
-        elif step == 'W':
-            x -= speed
-
-        self.direction = directions[step]
-        ghost_img = f"{self.name}_{self.direction}"
-
-        if is_super:
-            ghost_img = "scared"
-
-        window.blit(GAME_IMAGES[f'{ghost_img}'], (x, y))
-        return (x, y)
-
-    def set_path(self, point: tuple[int, int],
-                 is_super: bool, width: int, height: int) -> None:
-        """Compute a new shortest path and store it in `path`.
-
-        The target is Pac-Man's cell, or a random far away cell if a
-        super pacgum is active. `path_index` is reset to 0.
-
-        Args:
-            point: Pac-Man's position in pixels, as (x, y).
-            is_super: Whether a super pacgum is active.
-            width: Horizontal pixel offset of the maze's top-left corner.
-            height: Vertical pixel offset of the maze's top-left corner.
-        """
-
-        # Convert points from (x, y) in pixels to maze indices(column, row)
-        entry = self.get_indices(self.position, width, height)
-        exit = self.get_indices(point, width, height)
-        maze_obj = self.__class__.maze_object
-
-        maze_obj._entryx, maze_obj._entryy = entry[0], entry[1]
-
-        # If super is activated, get a random point far away from pacman
-        # otherwise just follow him
-        if is_super:
-            maze_obj._exitx, maze_obj._exity = self.get_scared_point(exit)
-        else:
-            maze_obj._exitx, maze_obj._exity = exit[0], exit[1]
-
-        maze_obj._find_short_path()
-        self.path = maze_obj.shortest_path
-        self.path_index = 0  # Reset next path iteration
-
-    def get_scared_point(self,
-                         pacman_point: tuple[int, int]) -> tuple[int, int]:
-        """Pick a random cell for the ghost to run to.
-
-        The cell is at least 5 columns and 5 rows away from Pac-Man and is
-        not the ghost's own cell.
-
-        Args:
-            pacman_point: Pac-Man's cell, as (column, row).
-
-        Returns:
-            The chosen cell, as (column, row).
-        """
-
-        x = randint(0, 27)
-        y = randint(0, 13)
-
-        # Gets a point thats at least 5 rows/columns far from pacman
-        # and can't be the same ghost point
-        while (x in range(pacman_point[0] - 5, pacman_point[0] + 5) or
-               y in range(pacman_point[1] - 5, pacman_point[1] + 5) or
-               (x, y) == self.position):
-
-            x = randint(0, 27)
-            y = randint(0, 13)
-
-        return x, y
-
-    def check_collision(self, pacman_point: tuple[int, int], width: int,
-                        height: int) -> bool:
-        """Check whether the ghost and Pac-Man are in the same cell.
-
-        Args:
-            pacman_point: Pac-Man's position in pixels, as (x, y).
-            width: Horizontal pixel offset of the maze's top-left corner.
-            height: Vertical pixel offset of the maze's top-left corner.
-
-        Returns:
-            True if they share a cell, False otherwise.
-        """
-
-        point_1 = Ghost.get_indices(self.position, width, height)
-        point_2 = Ghost.get_indices(pacman_point, width, height)
-
-        return point_1 == point_2
+        image = f"{self.name}_{DIRECTION_NAMES[self.direction]}"
+        if self.mode == DEAD:
+            if image not in _faded_images:
+                faded = GAME_IMAGES[image].copy()
+                faded.set_alpha(EYES_ALPHA)
+                _faded_images[image] = faded
+            window.blit(_faded_images[image], self.position)
+            return
+        if self.mode == FRIGHTENED:
+            flashing = is_flashing(now, self.frightened_since, frightened_ms)
+            if not flashing or (now // FLASH_MS) % 2 == 0:
+                image = "scared"
+        window.blit(GAME_IMAGES[image], self.position)
 
     @staticmethod
     def get_indices(point: tuple[int, int], width: int,
@@ -239,96 +435,7 @@ class Ghost:
             The cell containing the point, as (column, row).
         """
 
-        row = (point[1] - height) // 48
-        column = (point[0] - width) // 48
+        row = (point[1] - height) // CELL_SIZE
+        column = (point[0] - width) // CELL_SIZE
 
         return (column, row)
-
-    def can_respawn(self, now: int, milliseconds: int) -> bool:
-        """Revive the ghost if it has been dead long enough (R18).
-
-        The timing rule is `rules.is_respawn_due`.
-
-        Args:
-            now: Current tick time, in milliseconds.
-            milliseconds: Time the ghost has to stay dead.
-
-        Returns:
-            True if the ghost was revived by this call, False otherwise.
-        """
-
-        if is_respawn_due(self.death_time, now, milliseconds):
-            self.death_time = 0.0
-            self.is_dead = False
-            return True
-
-        return False
-
-    def update_path(self, point: tuple[int, int], milliseconds: int,
-                    is_super: bool, width: int, height: int,
-                    now: int) -> None:
-        """Recompute the path when needed.
-
-        Only runs while the ghost is exactly on a cell. A new path is
-        computed if enough time passed since the last one, it is the
-        first path, a super pacgum is active, or the current path ended.
-
-        Args:
-            point: Pac-Man's position in pixels, as (x, y).
-            milliseconds: Time between path updates.
-            is_super: Whether a super pacgum is active.
-            width: Horizontal pixel offset of the maze's top-left corner.
-            height: Vertical pixel offset of the maze's top-left corner.
-            now: Current tick time, in milliseconds.
-        """
-
-        if not self.step_count:  # Has to be in the middle of the cell
-            # A ghost gets a new path if:
-            # -enough time passed
-            # -game just started
-            # -pacman ate a super -> needs to run away
-            # -it reached its destination
-            if (now - self.path_time > milliseconds
-               or not self.path_time or is_super
-               or len(self.path) == self.path_index):
-
-                self.set_path(point, is_super, width, height)
-                self.path_time = now
-
-    def follow_path(self, window: pygame.Surface, is_super: bool) -> None:
-        """Move the ghost one step along its path and draw it.
-
-        Does nothing if the ghost is dead or the path is finished. After
-        enough steps to cover one full cell (48 // `ghost_speed`), it moves
-        on to the next step in `path`.
-
-        Args:
-            window: The pygame surface to draw on.
-            is_super: Whether a super pacgum is active.
-        """
-
-        max_count = 48 // Ghost.ghost_speed
-
-        if not self.death_time:
-            if self.path_index < len(self.path):
-
-                step = self.path[self.path_index]
-                self.position = self.walk_a_step(window, step, is_super)
-                self.step_count += 1
-
-                if self.step_count == max_count:
-                    self.path_index += 1
-                    self.step_count = 0
-
-    def eat_ghost(self, now: int) -> None:
-        """Mark the ghost as eaten and send it back to its spawn cell.
-
-        Records the time of death, which `can_respawn` uses later.
-
-        Args:
-            now: Current tick time, in milliseconds.
-        """
-
-        self.death_time = now
-        self.reset(True)
-        self.is_dead = True
