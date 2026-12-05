@@ -1,24 +1,52 @@
-"""Game logic and rendering for a level of Pac-Man.
+"""Game rendering and the per-frame update of a level of Pac-Man.
 
-Module-level variables (`score`, `direction`, `pacman_idx`, ...) hold
-the state shared by the functions below. Directions are numbered
-0 (up), 1 (right), 2 (down), 3 (left), with -1 meaning stopped.
+The game rules themselves (scoring, movement, timers, collisions, level
+end) are pure functions in rules.py. This module draws the game, reads
+the keyboard and calls those rules. The state that lives across frames
+is kept in a `GameState` object that the caller passes in, instead of
+module-level globals. Directions are numbered 0 (up), 1 (right),
+2 (down), 3 (left), with -1 meaning stopped.
 """
 import pygame
+from dataclasses import dataclass
 from mazegenerator import MazeGenerator
 from assets import GAME_IMAGES, FONT
 from typing import Any
 from time import time
 from ghost import Ghost, MOVE_GHOST
 from random import randint
+from rules import (ATE_SUPER, EAT_GHOST, GHOST_RESPAWN_DELAY_MS, LOSE_LIFE,
+                   auto_move, consume_pacgum, get_next_cell, get_open_sides,
+                   get_remaining_time, ghost_collision_outcome,
+                   is_game_over, is_inside_maze, is_level_complete,
+                   is_super_active, is_time_up, is_victory, turn)
 
 
-pacman_idx = 3
-score = 0
-idx = 0
-direction = -1
-super_start_time = 0.0
-invincible = False
+# Pac-Man sprite index for each direction (see `draw_pacman`).
+PACMAN_SPRITES = {0: 0, 1: 3, 2: 1, 3: 2}
+
+
+@dataclass
+class GameState:
+    """State that lives across frames and levels of one game session.
+
+    Attributes:
+        score: Current score.
+        direction: Pac-Man's direction (0 to 3), or -1 if stopped.
+        pacman_idx: Sprite index used by `draw_pacman`.
+        idx: Index of Pac-Man's cell in the list from
+            `get_available_cells`, updated when he is exactly on a cell.
+        super_start_time: Tick time the last super pacgum was eaten, or
+            0.0 if none was eaten yet.
+        invincible: Whether cheat mode invincibility is on.
+    """
+
+    score: int = 0
+    direction: int = -1
+    pacman_idx: int = 3
+    idx: int = 0
+    super_start_time: float = 0.0
+    invincible: bool = False
 
 
 def get_coordinates(idx: tuple[int, int],
@@ -118,19 +146,7 @@ def get_available_cells(cells: list[list[int]]) -> list[list[int]]:
         with 1 for an open side and 0 for a wall.
     """
 
-    available = []
-    open_walls = {
-        0: [1, 1, 1, 1], 1: [0, 1, 1, 1], 2: [1, 0, 1, 1], 3: [0, 0, 1, 1],
-        4: [1, 1, 0, 1], 5: [0, 1, 0, 1], 6: [1, 0, 0, 1], 7: [0, 0, 0, 1],
-        8: [1, 1, 1, 0], 9: [0, 1, 1, 0], 10: [1, 0, 1, 0], 11: [0, 0, 1, 0],
-        12: [1, 1, 0, 0], 13: [0, 1, 0, 0], 14: [1, 0, 0, 0], 15: [0, 0, 0, 0]
-    }
-
-    for row in cells:
-        for cell in row:
-            available.append(open_walls[cell])
-
-    return available
+    return [get_open_sides(cell) for row in cells for cell in row]
 
 
 def display_maze(window: pygame.Surface, maze: list[list[int]],
@@ -145,7 +161,6 @@ def display_maze(window: pygame.Surface, maze: list[list[int]],
         coins: Pacgum mapping, where a cell's pixel position maps to 1
             if it still has a pacgum.
         super_pacgums: Pixel positions of the remaining super pacgums.
-        ghosts: Unused.
         points: Window dimensions, with "width" and "height" keys.
     """
 
@@ -247,40 +262,6 @@ def get_special_cells(maze: list[list[int]], points: dict[str, int]) -> (
     return super_pacgums, ghosts
 
 
-def consume_pacgum(keys: dict[str, int], pacgums: dict[Any, Any],
-                   x: int, y: int) -> dict[Any, Any]:
-    """Eat the pacgum or super pacgum at a position, if there is one.
-
-    Adds the points to `score` and decreases the pacgum count. Eating a
-    super pacgum also starts the super timer (`super_start_time`).
-
-    Args:
-        keys: Game settings, with the points per pacgum and per super
-            pacgum.
-        pacgums: Pacgum data, as returned by `generate_pacgums`.
-        x: Pac-Man's x position in pixels.
-        y: Pac-Man's y position in pixels.
-
-    Returns:
-        The same `pacgums` dict, updated in place.
-    """
-
-    global score, super_start_time
-
-    if pacgums[(x, y)]:
-        score += keys['points_per_pacgum']
-        pacgums[(x, y)] = 0
-        pacgums['total_pacgums'] -= 1
-
-    elif (x, y) in pacgums['super']:
-        score += keys['points_per_super_pacgum']
-        pacgums['super'].remove((x, y))
-        super_start_time = pygame.time.get_ticks()
-        pacgums['total_pacgums'] -= 1
-
-    return pacgums
-
-
 def draw_pacman(window: pygame.Surface, idx: int, x: int, y: int) -> None:
     """Draw Pac-Man facing a direction.
 
@@ -295,73 +276,21 @@ def draw_pacman(window: pygame.Surface, idx: int, x: int, y: int) -> None:
     window.blit(GAME_IMAGES[pacman[idx]], (x, y))
 
 
-def move(x: int, y: int, speed: int) -> tuple[int, int]:
-    """Move a position one step in the current `direction`.
-
-    Args:
-        x: Current x position in pixels.
-        y: Current y position in pixels.
-        speed: Pixels to move.
-
-    Returns:
-        The new (x, y) position. It is unchanged if Pac-Man is stopped.
-    """
-
-    if direction == 0:
-        y -= speed
-    elif direction == 1:
-        x += speed
-    elif direction == 2:
-        y += speed
-    elif direction == 3:
-        x -= speed
-    return x, y
-
-
-def auto_move(position: int, idx: int,
-              available: list[list[int]]) -> int:
-    """Keep Pac-Man moving, or stop him at a wall.
-
-    Args:
-        position: Current direction (0 to 3), or -1 if stopped.
-        idx: Index of Pac-Man's cell in `available`.
-        available: Open sides of every cell, as returned by
-            `get_available_cells`.
-
-    Returns:
-        The same direction if that side is open, otherwise -1.
-    """
-
-    if position != -1:
-        if available[idx][position]:
-
-            return position
-    return -1
-
-
-def get_score() -> int:
-    """Return the current score.
-
-    Returns:
-        The current score.
-    """
-
-    return score
-
-
 def update_game(window: pygame.Surface, maze: list[list[int]],
                 x: int, y: int, pacgums: dict[Any, Any],
                 config: dict[str, int], start_time: float,
                 points: dict[str, int], paused_time: int,
-                converted: bool, game_score: int,
+                converted: bool, game: GameState,
                 level: int, ghosts: list[Ghost], cheat: bool) -> (
-        tuple[int, int, bool, str, float, int | None, bool]):
+        tuple[int, int, bool, str, float, bool]):
     """Run and draw one frame of a level.
 
     Handles pacgum eating, the super pacgum timer, the HUD (score,
     level, time, lives, cheat help), Pac-Man and ghost movement,
     keyboard input, cheat keys, ghost collisions, and the level end
-    checks. Meant to be called once per frame.
+    checks. Each decision is made by a function from rules.py; this
+    function only gathers the inputs, draws and applies the results.
+    Meant to be called once per frame.
 
     Args:
         window: The pygame surface to draw on.
@@ -374,225 +303,212 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
         points: Window dimensions, with "width" and "height" keys.
         paused_time: Seconds spent paused, added to the time left.
         converted: Whether the ghosts were already reset for this level.
-        game_score: Score carried over from the previous frame.
+        game: State kept across frames. Its score, direction, sprite,
+            cell index, super timer and invincibility are updated in
+            place.
         level: Current level number.
         ghosts: The four ghosts.
         cheat: Whether cheat mode is on.
 
     Returns:
-        A tuple of (x, y, running, state, pause_start_time, direction,
-        converted). `running` is False when the time runs out. `state`
-        is "game", "pause", "next level", "game over" or "collision".
-        `pause_start_time` is when the pause began, or 0.0 if not
-        paused.
+        A tuple of (x, y, running, state, pause_start_time, converted).
+        `running` is always True. `state` is "game", "pause",
+        "next level", "time out" or "collision". `pause_start_time` is
+        when the pause began, or 0.0 if not paused.
     """
 
-    global idx, direction, pacman_idx, score, invincible
-
-    score = game_score
     running = True
     state = "game"
-    is_super = False
 
     height = ((points["height"] - (14 * 48)) // 2)
     width = ((points["width"] - (28 * 48)) // 2)
 
-    if state == "game":
-        if x % 48 == 0 and y % 48 == 0:
-            pacgums = consume_pacgum(config, pacgums, x, y)
+    if x % 48 == 0 and y % 48 == 0:
+        game.score, eaten = consume_pacgum(pacgums, (x, y), game.score,
+                                           config)
+        if eaten == ATE_SUPER:
+            game.super_start_time = pygame.time.get_ticks()
 
-        if (pygame.time.get_ticks() - super_start_time > 7000
-                or not super_start_time):
-            is_super = False
-        else:
-            is_super = True
+    is_super = is_super_active(pygame.time.get_ticks(),
+                               game.super_start_time)
 
+    for ghost in ghosts:
+
+        if ghost.can_respawn(pygame.time.get_ticks(),
+                             GHOST_RESPAWN_DELAY_MS):
+            ghost_img = ghost.name
+            if is_super:
+                ghost_img = "scared"
+                window.blit(GAME_IMAGES[f'{ghost_img}'], ghost.position)
+            else:
+                window.blit(GAME_IMAGES[f'{ghost_img}_down'],
+                            ghost.position)
+
+    font = pygame.font.Font(FONT, 28)
+    score_text = font.render(f'Score:{game.score}', True, (242, 221, 176))
+    window.blit(score_text, (width, height - 52))
+
+    level_text = font.render(f'Level:{level}', True, (255, 140, 66))
+    window.blit(level_text, (width + 900, height - 52))
+
+    pause_start_time = 0.0
+
+    remaining = get_remaining_time(config['level_max_time'],
+                                   count_time(start_time, time()),
+                                   paused_time)
+    if is_time_up(remaining):
+        state = 'time out'
+        config['lives'] = 1
+
+    time_text = font.render(f'Time\n {remaining}', True,
+                            (38, 26, 18))
+    window.blit(time_text, (905, 32))
+
+    font = pygame.font.Font(FONT, 20)
+    lives_left = font.render(f'x{config['lives']}', True, (242, 221, 176))
+    window.blit(GAME_IMAGES['heart'], (width + 1240, height - 70))
+    window.blit(lives_left, (width + 1290, height - 52))
+
+    if cheat:
+        text = 'ON' if game.invincible else 'OFF'
+        invincibility_text = (
+            font.render(f'-K to toggle invincibility invincibility:{text}',
+                        True, (135, 165, 185)))
+        skip_level_text = font.render('-N to skip level',
+                                      True, (135, 165, 185))
+        add_heart_text = font.render('-H to add a heart',
+                                     True, (135, 165, 185))
+
+        window.blit(invincibility_text, (288, 880))
+        window.blit(skip_level_text, (288, 920))
+        window.blit(add_heart_text, (700, 920))
+
+    if not converted:
+
+        for index in range(4):
+            ghosts[index].reset(False)  # Reset attributes
+
+        converted = True
+
+    display_maze(window, maze, pacgums, pacgums['super'], points)
+    draw_pacman(window, game.pacman_idx, x, y)
+    if cheat:
+        gate_points = draw_cheat_gates(window, points)
+
+    for i in range(len(ghosts)):
+
+        if not ghosts[i].death_time:
+            if is_super:
+                ghost_img = "scared"
+            else:
+                ghost_img = f"{ghosts[i].name}_{ghosts[i].direction}"
+            window.blit(GAME_IMAGES[f'{ghost_img}'],
+                        ghosts[i].position)
+
+    available = get_available_cells(maze)
+
+    if x % 48 == 0 and y % 48 == 0:
+        row = (y - height + 48) // 48
+        column = (x - width) // 48
+        game.idx = row * 28 + column
+        game.direction = auto_move(game.direction, available[game.idx])
+
+    if (x / 2) % 24 == 0 and (y / 2) % 24 == 0:
+
+        height -= height % 48
+
+        if cheat:
+            gate = Ghost.get_indices((x, y), width, height)
+            if gate in gate_points.keys():
+                x, y = gate_points[gate]
+
+        chase_times = {
+            'inky': 5000, 'clyde': 4000, 'blinky': 6000, 'pinky': 3000
+        }
         for ghost in ghosts:
+            ghost.update_path((x, y), chase_times[ghost.name],
+                              is_super, width, height,
+                              pygame.time.get_ticks())
 
-            if ghost.can_respawn(5000):
-                ghost_img = ghost.name
-                if is_super:
-                    ghost_img = "scared"
-                    window.blit(GAME_IMAGES[f'{ghost_img}'], ghost.position)
-                else:
-                    window.blit(GAME_IMAGES[f'{ghost_img}_down'],
-                                ghost.position)
+        for event in pygame.event.get():
 
-        font = pygame.font.Font(FONT, 28)
-        score_text = font.render(f'Score:{score}', True, (242, 221, 176))
-        window.blit(score_text, (width, height - 52))
+            if event.type == pygame.KEYDOWN:
 
-        level_text = font.render(f'Level:{level}', True, (255, 140, 66))
-        window.blit(level_text, (width + 900, height - 52))
-
-        pause_start_time = 0.0
-
-        current_time = count_time(start_time, time())
-        remaining = config['level_max_time'] - current_time + paused_time
-        if remaining == 0:
-            state = 'time out'
-            config['lives'] = 1
-
-        time_text = font.render(f'Time\n {remaining}', True,
-                                (38, 26, 18))
-        window.blit(time_text, (905, 32))
-
-        font = pygame.font.Font(FONT, 20)
-        lives_left = font.render(f'x{config['lives']}', True, (242, 221, 176))
-        window.blit(GAME_IMAGES['heart'], (width + 1240, height - 70))
-        window.blit(lives_left, (width + 1290, height - 52))
-
-        if cheat:
-            text = 'ON' if invincible else 'OFF'
-            invincibility_text = (
-                font.render(f'-K to toggle invincibility invincibility:{text}',
-                            True, (135, 165, 185)))
-            skip_level_text = font.render('-N to skip level',
-                                          True, (135, 165, 185))
-            add_heart_text = font.render('-H to add a heart',
-                                         True, (135, 165, 185))
-
-            window.blit(invincibility_text, (288, 880))
-            window.blit(skip_level_text, (288, 920))
-            window.blit(add_heart_text, (700, 920))
-
-        if not converted:
-
-            for index in range(4):
-                ghosts[index].reset(False)  # Reset attributes
-
-            converted = True
-
-        display_maze(window, maze, pacgums, pacgums['super'], points)
-        draw_pacman(window, pacman_idx, x, y)
-        if cheat:
-            gate_points = draw_cheat_gates(window, points)
-
-        for i in range(len(ghosts)):
-
-            if not ghosts[i].death_time:
-                if is_super:
-                    ghost_img = "scared"
-                else:
-                    ghost_img = f"{ghosts[i].name}_{ghosts[i].direction}"
-                window.blit(GAME_IMAGES[f'{ghost_img}'],
-                            ghosts[i].position)
-
-        available = get_available_cells(maze)
-
-        if x % 48 == 0 and y % 48 == 0:
-            row = (y - height + 48) // 48
-            column = (x - width) // 48
-            idx = row * 28 + column
-            direction = auto_move(direction, idx, available)
-
-        if (x / 2) % 24 == 0 and (y / 2) % 24 == 0:
-
-            height -= height % 48
-
-            if cheat:
-                gate = Ghost.get_indices((x, y), width, height)
-                if gate in gate_points.keys():
-                    x, y = gate_points[gate]
-
-            chase_times = {
-                'inky': 5000, 'clyde': 4000, 'blinky': 6000, 'pinky': 3000
-            }
-            for ghost in ghosts:
-                ghost.update_path((x, y), chase_times[ghost.name],
-                                  is_super, width, height)
-
-            for event in pygame.event.get():
-
-                if event.type == pygame.KEYDOWN:
-
-                    if event.key in (pygame.K_p, pygame.K_ESCAPE):
-                        state = "pause"
-                        pause_start_time = time()
-
-                    if cheat:
-
-                        if event.key == pygame.K_k:
-                            invincible = not invincible
-                        elif event.key == pygame.K_n:
-                            state = "next level"
-                        elif event.key == pygame.K_h:
-                            config['lives'] += 1
-
-                if event.type == pygame.QUIT:
+                if event.key in (pygame.K_p, pygame.K_ESCAPE):
                     state = "pause"
                     pause_start_time = time()
 
-                pygame.time.set_timer(MOVE_GHOST, 160, 6)
-                if event.type == MOVE_GHOST:
+                if cheat:
 
-                    for ghost in ghosts:
-                        ghost.follow_path(window, is_super)
+                    if event.key == pygame.K_k:
+                        game.invincible = not game.invincible
+                    elif event.key == pygame.K_n:
+                        state = "next level"
+                    elif event.key == pygame.K_h:
+                        config['lives'] += 1
 
-            if not pacgums['total_pacgums']:
-                state = "next level"
+            if event.type == pygame.QUIT:
+                state = "pause"
+                pause_start_time = time()
 
-            keys = pygame.key.get_pressed()
+            pygame.time.set_timer(MOVE_GHOST, 160, 6)
+            if event.type == MOVE_GHOST:
 
-            if keys[pygame.K_w] or keys[pygame.K_UP]:
-                if y > height:
-                    if y % 48 == 0:
-                        if available[idx][0]:
-                            direction = 0
-                            pacman_idx = 0
+                for ghost in ghosts:
+                    ghost.follow_path(window, is_super)
 
-            if keys[pygame.K_a] or keys[pygame.K_LEFT]:
-                if x > width:
-                    if x % 48 == 0:
-                        if available[idx][3]:
-                            direction = 3
-                            pacman_idx = 2
+        if is_level_complete(pacgums['total_pacgums']):
+            state = "next level"
 
-            if keys[pygame.K_s] or keys[pygame.K_DOWN]:
-                if y < points["height"] - height - 48:
-                    if y % 48 == 0:
-                        if available[idx][2]:
-                            direction = 2
-                            pacman_idx = 1
+        keys = pygame.key.get_pressed()
+        pressed = {
+            0: keys[pygame.K_w] or keys[pygame.K_UP],
+            3: keys[pygame.K_a] or keys[pygame.K_LEFT],
+            2: keys[pygame.K_s] or keys[pygame.K_DOWN],
+            1: keys[pygame.K_d] or keys[pygame.K_RIGHT],
+        }
+        column, row = Ghost.get_indices((x, y), width, height)
 
-            if keys[pygame.K_d] or keys[pygame.K_RIGHT]:
-                if x < points["width"] - width - 48:
-                    if x % 48 == 0:
-                        if available[idx][1]:
-                            direction = 1
-                            pacman_idx = 3
+        # Checked in this order, so the last allowed key wins.
+        for requested in (0, 3, 2, 1):
+            if pressed[requested]:
+                target = get_next_cell(column, row, requested)
+                game.direction = turn(game.direction, requested,
+                                      available[game.idx],
+                                      is_inside_maze(*target))
+                if game.direction == requested:
+                    game.pacman_idx = PACMAN_SPRITES[requested]
 
-        font = pygame.font.Font(FONT, 50)
-        ready_text = font.render(f"   {config["lives"] - 1} lives\
-                                 \n\n Be careful !", True, (242, 221, 176))
+    font = pygame.font.Font(FONT, 50)
+    ready_text = font.render(f"   {config["lives"] - 1} lives\
+                             \n\n Be careful !", True, (242, 221, 176))
 
-        for ghost in ghosts:
+    for ghost in ghosts:
 
-            collided = ghost.check_collision((x, y), width, height)
+        collided = ghost.check_collision((x, y), width, height)
+        outcome = ghost_collision_outcome(collided or state == "time out",
+                                          is_super, ghost.is_dead,
+                                          game.invincible and cheat)
 
-            if collided or state == "time out":
+        if outcome == LOSE_LIFE:
 
-                if invincible and cheat and not is_super:
-                    continue
-                if not is_super and not ghost.is_dead:
+            config['lives'] -= 1
+            state = "collision"
+            window.blit(GAME_IMAGES["blur"], (0, 0))
 
-                    config['lives'] -= 1
-                    state = "collision"
-                    window.blit(GAME_IMAGES["blur"], (0, 0))
+            if not is_game_over(config['lives']):
+                window.blit(ready_text, (points['width'] // 2 - 300,
+                                         points['height'] // 2 - 100))
+            else:
+                over_text = font.render("Game Over :( ",
+                                        True, (255, 0, 0))
+                window.blit(over_text, (points['width'] // 2 - 300,
+                                        points['height'] // 2 - 100))
+        elif outcome == EAT_GHOST:
+            game.score += config['points_per_ghost']
+            ghost.eat_ghost(pygame.time.get_ticks())
 
-                    if config['lives']:
-                        window.blit(ready_text, (points['width'] // 2 - 300,
-                                                 points['height'] // 2 - 100))
-                    else:
-                        over_text = font.render("Game Over :( ",
-                                                True, (255, 0, 0))
-                        window.blit(over_text, (points['width'] // 2 - 300,
-                                                points['height'] // 2 - 100))
-                elif is_super and not ghost.is_dead:
-                    score += config['points_per_ghost']
-                    ghost.eat_ghost()
-
-    if state == 'next level' and level < 10:
+    if state == 'next level' and not is_victory(level):
 
         level_text = font.render(f"Level {level + 1}", True, (242, 221, 176))
         window.blit(GAME_IMAGES["blur"], (0, 0))
@@ -600,4 +516,4 @@ def update_game(window: pygame.Surface, maze: list[list[int]],
                                  points['height'] // 2 - 100))
 
     pygame.display.update()
-    return x, y, running, state, pause_start_time, direction, converted
+    return x, y, running, state, pause_start_time, converted

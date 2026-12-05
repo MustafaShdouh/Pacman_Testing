@@ -1,9 +1,11 @@
 import pygame
 from assets import MENU_IMAGES
-from json import load, JSONDecodeError
 from time import time
 from typing import Any
-from game import count_time, get_score
+from game import count_time
+from highscores import load_highscores
+from rules import (MAX_HIGHSCORES, is_valid_score, top_scores,
+                   validate_player_name)
 
 
 def create_menu(window: pygame.Surface, state: str,
@@ -110,60 +112,37 @@ def create_menu(window: pygame.Surface, state: str,
 def display_highscores(window: pygame.Surface) -> None:
     """Draw the top 10 highscores on the scoreboard.
 
-    Reads highscores.json and skips any entry whose name is longer than
-    10 characters or contains anything other than letters, digits and
-    spaces. The remaining entries are sorted from highest to lowest
-    score. If the file is missing or contains invalid JSON, a message is
+    Reads highscores.json (R20) and skips any entry whose name is not
+    valid (`rules.validate_player_name`, R02) or whose score is not a
+    non-negative integer (`rules.is_valid_score`, R04). The best 10 of
+    the rest are shown from highest to lowest (`rules.top_scores`,
+    R05). If the file is missing or contains invalid JSON, a message is
     printed and no scores are shown.
 
     Args:
         window: The pygame surface to draw on.
     """
 
-    highscores = dict()
-    data = dict()
-
-    try:
-        with open('highscores.json', 'r') as file:
-            data = load(file)
-    except FileNotFoundError:
-        print("highscores.json file doesn't exist. Make sure to have one.")
-    except JSONDecodeError:
-        print("Wrong JSON format in highscores.json. Make sure to fix it.")
-
-    for key, value in data.items():
-
-        if len(key) <= 10:
-
-            valid = True
-            for char in key:
-
-                if not char.isspace() and not char.isalnum():
-                    valid = False
-
-            if valid:
-                highscores[key] = value
-
-    highscores = dict(sorted(highscores.items(),
-                             key=lambda item: item[1], reverse=True))
+    data = load_highscores() or dict()
+    valid = {name: score for name, score in data.items()
+             if validate_player_name(name) is None
+             and is_valid_score(score)}
+    highscores = top_scores(valid, MAX_HIGHSCORES)
 
     font = pygame.font.Font(None, 42)
-    order = 1
     x, y = (1525, 300)
 
-    for key, value in highscores.items():
+    for order, (key, value) in enumerate(highscores.items(), start=1):
 
-        if order < 11:
-
-            text = font.render(f"{order}. {key}:    {value}",
-                               True, (128, 128, 128))
-            y += 40
-            order += 1
-            window.blit(text, (x, y))
+        text = font.render(f"{order}. {key}:    {value}",
+                           True, (128, 128, 128))
+        y += 40
+        window.blit(text, (x, y))
 
 
 def pause_game(window: pygame.Surface, running: bool, idx: int,
-               points: dict[str, int], start_time: float) -> \
+               points: dict[str, int], start_time: float,
+               score: int) -> \
         (tuple[str, bool, int, int]):
     """Handle input and draw one frame of the pause menu.
 
@@ -180,6 +159,8 @@ def pause_game(window: pygame.Surface, running: bool, idx: int,
             to center the pause window.
         start_time: Time used together with the current time to
             calculate how long the game was paused.
+        score: Current score, to decide between the name input screen
+            and the main menu.
 
     Returns:
         A tuple of (state, running, idx, paused_time). `state` is
@@ -209,7 +190,7 @@ def pause_game(window: pygame.Surface, running: bool, idx: int,
                     state = 'game'
                     paused_time = count_time(start_time, time())
                 elif idx == 1:
-                    if get_score():
+                    if score:
                         state = 'input'
                     else:
                         state = "main"

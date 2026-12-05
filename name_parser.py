@@ -2,8 +2,9 @@ from pydantic import (BaseModel, Field,  model_validator,
                       ValidationError, ConfigDict)
 import pygame
 from assets import MENU_IMAGES, GAME_IMAGES, FONT
-from game import get_score
-from json import load, dump, JSONDecodeError
+from highscores import load_highscores, write_highscores
+from rules import (MAX_HIGHSCORES, MAX_NAME_LENGTH, is_valid_score,
+                   top_scores, validate_player_name)
 
 
 class Name(BaseModel):
@@ -18,11 +19,13 @@ class Name(BaseModel):
     """
 
     model_config = ConfigDict(validate_assignment=True)
-    player_name: str = Field(max_length=10)
+    player_name: str = Field(max_length=MAX_NAME_LENGTH)
 
     @model_validator(mode='after')
     def validate_name(self) -> 'Name':
         """Check that the name has only allowed characters and isn't empty.
+
+        The rule itself is `rules.validate_player_name` (R02).
 
         Returns:
             The validated model instance.
@@ -32,44 +35,41 @@ class Name(BaseModel):
                 alphanumeric or a space, or if the name is empty.
         """
 
-        for char in self.player_name:
-            if not char.isspace() and not char.isalnum():
-                raise ValueError(f"String can't have '{char}' in it")
-        if not self.player_name:
-            raise ValueError("String can't be empty")
+        error = validate_player_name(self.player_name)
+        if error:
+            raise ValueError(error)
         return self
 
 
-def save_score(player: Name) -> None:
+def save_score(player: Name, score: int) -> None:
     """Save the player's score to highscores.json.
 
     Loads the existing scores, sets the entry for the player's name
-    (stripped of surrounding spaces) to the current score from
-    `get_score`, and writes the file back. An existing entry with the
-    same name is overwritten. If the file is missing or contains
-    invalid JSON, a message is printed and nothing is saved.
+    (stripped of surrounding spaces) to `score`, drops entries with an
+    invalid name (R02) or score (R04), keeps only the top 10
+    (`rules.top_scores`, R05) and writes the file back. An existing
+    entry with the same name is overwritten. Nothing is saved if the
+    file is missing or contains invalid JSON (R20), or if the score is
+    not a non-negative integer (R04).
 
     Args:
         player: The validated player whose name is used as the key.
+        score: The score to save.
     """
 
-    try:
+    data = load_highscores()
+    if data is None or not is_valid_score(score):
+        return
 
-        with open('highscores.json', 'r') as file:
-            data = load(file)
-
-        data[player.player_name.strip()] = get_score()
-        with open('highscores.json', 'w') as file:
-            dump(data, file, indent=4)
-
-    except FileNotFoundError:
-        print('highscores.json file doesn\'t exist. Make sure to have one.')
-    except JSONDecodeError:
-        print('Wrong JSON format in highscores.json. Make sure to fix it.')
+    scores = {name: value for name, value in data.items()
+              if validate_player_name(name) is None
+              and is_valid_score(value)}
+    scores[player.player_name.strip()] = score
+    write_highscores(top_scores(scores, MAX_HIGHSCORES))
 
 
 def input_name(window: pygame.Surface, points: dict[str, int],
-               win_loss: str) -> bool:
+               win_loss: str, score: int) -> bool:
     """Show the name entry screen and save the score once a name is confirmed.
 
     Runs a loop that reads typed text and backspace, validates the name
@@ -83,6 +83,7 @@ def input_name(window: pygame.Surface, points: dict[str, int],
             to position the input box.
         win_loss: Text shown in the prompt after "You", e.g. "won" or
             "lost".
+        score: The player's final score.
 
     Returns:
         True when the screen is closed, whether by saving the score or
@@ -104,7 +105,7 @@ def input_name(window: pygame.Surface, points: dict[str, int],
     error_font = pygame.font.Font(FONT, 15)
     name_input = text_font.render(f"   You {win_loss}\nEnter Your Name",
                                   True, (183, 215, 194))
-    score_txt = text_font.render(f"Score: {get_score()}", True,
+    score_txt = text_font.render(f"Score: {score}", True,
                                  (183, 215, 194))
     skip_input = text_font.render('Press ESC to skip', True, (95, 215, 215))
 
@@ -152,7 +153,7 @@ def input_name(window: pygame.Surface, points: dict[str, int],
 
                 elif event.key == pygame.K_RETURN:
                     if valid:
-                        save_score(player)
+                        save_score(player, score)
                         return True
                 elif event.key == pygame.K_ESCAPE:
                     return True

@@ -3,14 +3,16 @@ import sys
 import os
 from configuration import Configuration
 from menu import create_menu, pause_game
-from game import update_game, create_maze, generate_pacgums, move, get_score
+from game import GameState, update_game, create_maze, generate_pacgums
 from assets import GAME_IMAGES
 from time import time
 from ghost import Ghost, GhostType
 from name_parser import input_name
+from rules import (MAX_LEVEL, advance_level, get_config_path,
+                   has_enough_levels, is_game_over, is_victory, move)
 
 
-def run_game(keys: dict[str, int], state: str) -> None:
+def run_game(keys: dict[str, int], state: str, game: GameState) -> None:
     """Run the main game loop.
 
     Cycles through the states — main menu, game, pause, collision,
@@ -25,6 +27,8 @@ def run_game(keys: dict[str, int], state: str) -> None:
             reset.
         state: Initial state. Immediately overwritten with "main",
             so the value passed in has no effect.
+        game: State kept across frames and levels (score, direction,
+            timers, invincibility). Updated in place by `update_game`.
     """
 
     pygame.init()
@@ -51,11 +55,11 @@ def run_game(keys: dict[str, int], state: str) -> None:
     win_loss = 'Lost'
 
     while running:
-        score = get_score()
         if state == "pause":
             state, running, idx, paused_time = pause_game(window,
                                                           running, idx, points,
-                                                          pause_start)
+                                                          pause_start,
+                                                          game.score)
             total_paused_time += paused_time
         elif state in ['collision', 'next level']:
 
@@ -66,7 +70,7 @@ def run_game(keys: dict[str, int], state: str) -> None:
             x, y = (points["width"] // 2) - 48, (points["height"] // 2) - 48
             y = y - y % 48
 
-            if not keys["lives"]:
+            if is_game_over(keys["lives"]):
 
                 state = "input"
                 keys["lives"] = lives
@@ -85,10 +89,10 @@ def run_game(keys: dict[str, int], state: str) -> None:
 
         if state == "next level":
 
-            if level < 10:
+            if not is_victory(level, MAX_LEVEL):
                 maze, maze_obj = create_maze(0)
-                level += 1
-                score = get_score()
+                level, game.score, keys["lives"] = advance_level(
+                    level, game.score, keys["lives"])
                 state = "game"
                 x, y = (points["width"] // 2 - 48,
                         points["height"] // 2 - 48)
@@ -135,27 +139,27 @@ def run_game(keys: dict[str, int], state: str) -> None:
             y = y - y % 48
             pacgums = generate_pacgums(maze, points)
             total_paused_time = 0
-            score = 0
+            game.score = 0
             keys['lives'] = lives
             level = 1
             converted = False
         if state == "game":
             window.blit(GAME_IMAGES['bg'], (0, 0))
-            x, y, running, state, pause_start, direction, \
+            x, y, running, state, pause_start, \
                 converted = update_game(window, maze, x, y, pacgums,
                                         keys, start_time, points,
                                         total_paused_time, converted,
-                                        score, level, ghosts, cheat)
+                                        game, level, ghosts, cheat)
 
-            if direction != -1:
-                x, y = move(x, y, speed)
+            if game.direction != -1:
+                x, y = move(x, y, game.direction, speed)
 
     if state == 'input':
 
         keys["lives"] = lives
-        input_name(window, points, win_loss)
+        input_name(window, points, win_loss, game.score)
         state = "main"
-        run_game(keys, state)
+        run_game(keys, state, game)
 
     pygame.quit()
 
@@ -207,13 +211,18 @@ def main() -> None:
 
     else:
 
-        if len(sys.argv) != 2:
+        arg_path = get_config_path(sys.argv[1:])
+        if arg_path is None:
             print("Usage: $> python3 pac-man.py [config.json]")
             return
-        config_path = sys.argv[1]
+        config_path = arg_path
+
+    if not has_enough_levels(MAX_LEVEL):
+        print('The game needs at least 10 levels.')
+        return
 
     Configuration.load_config(config_path)
-    run_game(Configuration.specs, "main")
+    run_game(Configuration.specs, "main", GameState())
 
 
 if __name__ == '__main__':
