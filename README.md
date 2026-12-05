@@ -1,161 +1,183 @@
-*This activity has been created as part of the 42 curriculum by naldibis, labdalla.*
+# Pac-Man: Software Testing Project
 
-# 42-Pacman
+A Pac-Man style maze game written in Python with `pygame-ce`, used as the
+system under test for a university software testing course (SE430,
+Fall 2026). The game logic that the requirements describe is kept in
+small, pure functions in `rules.py`, so each requirement can be checked
+with equivalence partitioning, boundary value analysis, and statement
+and branch coverage.
 
-## Description
+The selected requirements (R01 to R20) are listed in
+[`pacman_top_20_testing_requirements.md`](pacman_top_20_testing_requirements.md),
+and the course brief is in `Project description.docx`.
 
-42-Pacman is a full recreation of the classic Pac-Man arcade game, built from
-scratch in Python with `pygame-ce`. The player moves Pac-Man through a maze,
-eating pac-gums and super pac-gums while avoiding four ghosts (Inky, Clyde,
-Blinky, Pinky), each with its own chase behavior. Eating a super pac-gum
-temporarily lets Pac-Man eat the ghosts instead. The game features 10
-increasingly difficult levels, a lives/score system, a persistent highscore
-table, a main menu with a controls screen, a pause menu, and an optional
-cheat mode for debugging and demoing gameplay mechanics.
+## The game
 
-## Instructions
+The player guides Pac-Man through a 28 x 14 maze, eating pacgums while
+four ghosts (Inky, Clyde, Blinky and Pinky) chase him.
 
-### Requirements
-- Python 3
-- `make`
-- A Unix-like environment (Linux / macOS)
-
-### Compilation & Installation
-The project ships with a `Makefile` that creates a virtual environment and
-installs every dependency, including a locally vendored `mazegenerator`
-wheel:
-
-```sh
-make install
-```
-
-This installs `pygame-ce`, `commentjson`, `flake8`, `mypy`, `pydantic`, and
-`mazegenerator` into `./venv`.
-
-### Running the game
-
-```sh
-make run
-```
-
-(equivalent to `./venv/bin/python3 pac-man.py config.json`)
-
-Other useful targets:
-
-```sh
-make debug   # run under pdb
-make lint    # flake8 + mypy checks
-make clean   # remove venv, caches and __pycache__
-```
+- **Pacgums** give points. A level is complete when every pacgum is eaten.
+- **Super pacgums** sit in the four corners. Eating one gives more points
+  and makes the ghosts edible for 7 seconds. An eaten ghost goes back to
+  its corner and comes back after 5 seconds.
+- **Lives:** touching a ghost that isn't edible costs one life. The game
+  ends at zero lives.
+- **Time limit:** each level has a time limit (`level_max_time`). Running
+  out of time ends the game.
+- **Levels:** there are 10 levels, each with a new random maze. Score and
+  lives carry over to the next level, and finishing level 10 wins.
+- **Highscores:** at the end of a game the player can enter a name of up
+  to 10 letters, digits or spaces. The best 10 scores are kept in
+  `highscores.json` and shown on the main menu.
+- **Cheat mode** (from the main menu) adds keys to skip levels, add lives
+  and toggle invincibility, and opens teleport gates in the middle of
+  each maze edge. It's useful for demos and manual testing.
 
 ### Controls
-- `W` / `A` / `S` / `D` or Arrow Keys — move Pac-Man
-- `P` / `Esc` — pause the game
-- `Tab` / `Up` / `Down`, `Space` / `Enter` — navigate and select menu items
-- In cheat mode: `K` toggle invincibility, `N` skip level, `H` add a life
 
-## Resources
-- [pygame tutorial](https://www.youtube.com/playlist?list=PLzMcBGfZo4-lp3jAExUCewBfMx3UZFkh5)
-- [Pac-Man arcade game — original rules and ghost behavior](https://en.wikipedia.org/wiki/Pac-Man)
-- [Pydantic documentation](https://docs.pydantic.dev/) — used for validating player name input
-- [commentjson](https://pypi.org/project/commentjson/) — used for the JSON-with-comments config loader
+| Key | Action |
+|---|---|
+| `W` `A` `S` `D` or arrow keys | Move. A turn pressed just before an intersection is remembered and taken there. |
+| `P` or `Esc` | Pause |
+| `Tab`, `Up`, `Down` | Move through menu options |
+| `Space` or `Enter` | Select a menu option |
+| `K`, `N`, `H` (cheat mode only) | Toggle invincibility, skip the level, add a life |
 
-**AI usage:** AI was used to generate maze images, ghosts,
-menu and pause images, help with docstrings and to draft/structure this
-README's sections from the project's existing source code.
+The game runs at a fixed 60 frames per second, and all movement is in
+pixels per frame, so it plays at the same speed on every machine.
 
-## Configuration
+## Setup
 
-Gameplay is tuned through `config.json`, parsed with `commentjson` so
-comments can be added if needed. Any key omitted or invalid falls back to a
-safe hardcoded default in `Configuration.specs`:
+You need Python 3.12 or newer, `make`, and a Linux or macOS shell. On
+Windows, use WSL.
 
-| Key                       | Default | Meaning                                   |
-|---------------------------|---------|--------------------------------------------|
-| `lives`                   | 3       | Number of lives Pac-Man starts a run with  |
-| `points_per_pacgum`       | 10      | Score gained per regular pac-gum           |
-| `points_per_super_pacgum` | 50      | Score gained per super pac-gum             |
-| `points_per_ghost`        | 200     | Score gained for eating a scared ghost     |
-| `level_max_time`          | 90      | Seconds allowed to clear a level           |
-
-If `config.json` is missing or malformed, the game prints a warning and
-silently continues with the defaults above instead of crashing.
-
-## Highscore
-
-Scores are stored in `highscores.json` as a simple `{"name": score}` map.
-When a run ends (win or loss) with a score greater than 0, the player is
-prompted to enter a name (validated with a `pydantic` model — alphanumeric
-characters and spaces only, max 10 characters) and the score is written to
-the file. On the main menu, `display_highscores` re-reads the file, filters
-out any invalid/oversized names, sorts entries by score descending, and
-renders the top 10 on the scoreboard. We chose a flat JSON file (rather than
-a database) because scores only need to persist locally between runs and a
-human-readable file makes it trivial to inspect or reset.
-
-## Maze Generation
-
-Each level's maze is produced by the assigned `mazegenerator` package:
-
-```python
-maze = MazeGenerator((28, 14), False, (0, 0), (-1, -1), seed)
-cells = maze.maze
+```sh
+make install    # creates ./venv and installs requirements.txt
 ```
 
-- A `28x14` grid is requested, matching the classic Pac-Man playfield size.
-- The first maze uses the `seed` from the configuration (`42` by default) so
-  the initial layout is reproducible; every subsequent level is generated
-  with seed `0` so the maze changes as the player progresses.
-- Each cell returned by the generator is an integer bitmask (0–15) whose
-  bits encode which of the 4 walls (N/E/S/W) are open; `get_available_cells`
-  decodes this into a per-cell list of `[N, E, S, W]` booleans used for both
-  player movement and ghost pathfinding.
-- Ghosts reuse the same `MazeGenerator` instance: they set an entry/exit
-  cell on it and call `_find_short_path()` to get a shortest path to chase
-  (or, when Pac-Man is powered up, to flee from) the player.
+`requirements.txt` lists the runtime packages: `pygame-ce` and `pydantic`.
 
-## Implementation
+## Running
 
-The game runs as a single state machine driven from `pac-man.py::run_game`,
-looping over states: `main` → `controls`/`cheat` → `game` → `pause` →
-`collision` → `next level` → `input` (name entry) → back to `main`. Each
-frame, the current state decides whether to render the menu, advance
-gameplay, or handle scoring/pausing, and `pygame.display.update()` is called
-once per iteration.
+```sh
+make run        # same as ./venv/bin/python3 pac-man.py config.json
+make debug      # run under pdb
+```
 
-During `game` state, `game.py::movement()` is the core loop: it reads
-keyboard input, moves Pac-Man on a 48px grid, consumes pac-gums/super
-pac-gums, checks ghost collisions, updates the HUD (score, level, timer,
-lives), and progresses the level once all pac-gums are eaten or ends the run
-once lives reach 0. Ghosts move on a fixed timer (`MOVE_GHOST` custom pygame
-event, fired every 160ms) and independently recompute their path with
-`update_path()` based on per-ghost chase intervals, so each ghost feels like
-it reacts at a different pace.
+The game takes exactly one argument, the path of a configuration file:
 
-## General Software Architecture
+```json
+{
+  "lives": 3,
+  "points_per_pacgum": 10,
+  "points_per_super_pacgum": 50,
+  "points_per_ghost": 200,
+  "level_max_time": 150
+}
+```
 
-| Module              | Responsibility                                                        |
-|----------------------|------------------------------------------------------------------------|
-| `pac-man.py`         | Entry point; owns the main game-state loop and top-level state machine |
-| `configuration.py`   | Loads/validates `config.json` into a `Configuration` class             |
-| `game.py`            | Maze rendering, pac-gum logic, scoring, Pac-Man movement, HUD, cheat mode |
-| `ghost.py`           | `Ghost` class and `GhostType` enum: positioning, pathfinding, collision, respawn |
-| `menu.py`            | Main menu, controls screen, pause menu, highscore display              |
-| `name_parser.py`     | `Name` pydantic model for validated player-name input and highscore saving |
-| `assets/assets_loader.py` | Loads and exposes all sprite/menu/background images as `MENU_IMAGES`/`GAME_IMAGES` dicts |
-| `config.json` / `highscores.json` | Runtime configuration and persisted scores |
+Keys are case-insensitive. A missing, non-integer or non-positive value
+falls back to the default above, and a missing or malformed file means
+all defaults are used.
 
-Modules communicate mainly through plain function calls and shared
-dictionaries (`points`, `pacgums`, `keys`) rather than a shared game-object
-model, keeping `pac-man.py` as the single orchestrator while `game.py` and
-`ghost.py` each own one clear concern (player-side logic vs. ghost-side
-logic).
+## Linting
 
-## Project Management
+```sh
+make lint         # flake8 + mypy (typed function definitions required)
+make lint-strict  # flake8 + mypy --strict
+```
 
-This project was built by a two-person team (naldibis, labdalla) using Git
-for version control, with iterative commits addressing one feature or fix
-at a time (menu, cheat mode, ghost pathing, input validation, scoring, then
-linting/type-checking passes with `flake8` and `mypy` at the end).
+`make lint` must pass before a change is merged.
 
-To check project progression timeline [Click Here](project_managment/)
+## Testing
+
+`rules.py` is the unit under test. Every function in it:
+
+- takes all of its inputs as parameters and returns its result,
+- doesn't import pygame, read files, or use global state,
+- doesn't call any other function in `rules.py`.
+
+So a test only needs plain values, and the coverage of one function
+depends only on the tests written for it. Each function's docstring
+states its inputs, outputs and boundaries, which is the starting point
+for the equivalence classes and BVA values.
+
+| Requirement | Function(s) in `rules.py` (or module) |
+|---|---|
+| R01 command-line argument | `get_config_path` |
+| R02 player name length | `validate_player_name` |
+| R03 at least 10 levels | `has_enough_levels` |
+| R04 non-negative scores | `is_valid_score` |
+| R05 top 10 scores | `top_scores` |
+| R06 game over at zero lives | `is_game_over` |
+| R07 level complete | `is_level_complete` |
+| R08 level time limit | `get_remaining_time`, `is_time_up` |
+| R09, R10 pacgums and super pacgums | `consume_pacgum` |
+| R11 stay inside the maze | `is_inside_maze` |
+| R12 losing a life to a ghost | `ghost_collision_outcome` |
+| R13 walls | `get_open_sides`, `auto_move` |
+| R14 four-direction movement | `get_next_cell`, `turn`, `is_reverse`, `move` |
+| R15, R16 next level and victory | `advance_level`, `is_victory` |
+| R17 super pacgum duration | `is_super_active` |
+| R18 ghost respawn delay | `is_respawn_due` |
+| R19 configuration defaults | `parse_config_text`, `resolve_config_value` (file handling in `configuration.py`) |
+| R20 missing or broken highscores file | `highscores.load_highscores` |
+
+Put tests in a `tests/` folder (for example `tests/test_rules.py`) and run
+them from the repository root:
+
+```sh
+make test   # pytest with statement and branch coverage of rules.py
+```
+
+`make test` installs `pytest` and `pytest-cov`, then prints the coverage of
+`rules.py` with the line numbers of any statement or branch that wasn't
+run. Until the first test exists, pytest reports that no tests ran.
+
+Notes for writing tests:
+
+- Import from `rules` directly. Importing `game`, `ghost` or `menu` loads
+  images through relative paths and needs pygame, so run from the repo
+  root if you ever test those.
+- Time-based rules take the current time as a parameter (`now`), so tests
+  never need to wait or mock the clock.
+- `consume_pacgum` updates the `pacgums` dict it is given. Build a new dict
+  in each test.
+
+## Project layout
+
+| Path | What it holds |
+|---|---|
+| `pac-man.py` | Entry point and main loop: reads the config, runs the state machine (menu, game, pause, collision, next level, name input) at 60 FPS |
+| `rules.py` | Pure game rules, one or two functions per requirement. This is what the tests target. |
+| `game.py` | Drawing a level, reading the keyboard, and calling the rules each frame. `GameState` holds score, direction and timers. |
+| `ghost.py` | `Ghost` class: spawn cells, pathfinding, movement, collision and respawn |
+| `maze_generator.py` | Random maze generation and shortest path search used by the ghosts |
+| `menu.py` | Main menu, controls screen, pause menu and the highscore board |
+| `name_parser.py` | Name entry screen and saving a highscore |
+| `highscores.py` | Reading and writing `highscores.json` |
+| `configuration.py` | Loading `config.json` into `Configuration.specs` |
+| `assets/` | Images and font, loaded by `assets/assets_loader.py` |
+| `config.json`, `highscores.json` | Default configuration and saved scores |
+| `pacman_top_20_testing_requirements.md` | The 20 requirements chosen for testing |
+| `project_managment/` | Project timeline and progress charts |
+| `build.sh` | Builds a standalone executable with PyInstaller |
+
+## How it works
+
+`pac-man.py` runs one loop that draws a frame for the current state and
+then waits for the next 1/60 s tick. During a level, `game.update_game`
+reads every keyboard event, moves Pac-Man 3 pixels and each ghost 1 pixel,
+eats a pacgum when Pac-Man is exactly on a cell, checks ghost collisions,
+and draws the HUD. Each decision (can Pac-Man turn here, did he lose a
+life, is the level finished) is made by calling a function in `rules.py`.
+
+Each maze cell is stored as a 4-bit wall mask: 1 is the north wall, 2
+east, 4 south and 8 west, so 0 is an open cell and 15 a closed one. The
+first level always uses the same seed (`FIRST_MAZE_SEED` in `game.py`);
+later levels get a new random maze. Ghosts find their way with a
+breadth-first shortest path search on the same maze.
+
+## Team
+
+_Add the names of the team members here._
